@@ -18,15 +18,20 @@ import {
   progressoObiettivo,
   progressoVoce,
   totaleObiettivi,
+  saldiConti,
+  totaleConti,
+  disponibileSpendibile,
+  movimentiConto,
 } from "../calc.js";
-import { listaTransazioniDashboard, getImpostazioni, listaTransazioniRicorrenti, listaObiettivi, listaVersamentiObiettivi, listaBuoni } from "../lib/api.js";
+import { coloreConto } from "../theme.js";
+import { listaTransazioniDashboard, getImpostazioni, listaTransazioniRicorrenti, listaObiettivi, listaVersamentiObiettivi, listaBuoni, listaConti, listaTrasferimenti } from "../lib/api.js";
 
 /* ---------------------------------------------------------------
    Formattazione
 ----------------------------------------------------------------*/
 const euro = (v, decimali = 2) => {
   const n = Number(v) || 0;
-  return (n < 0 ? "−" : "") + "€" + Math.abs(n).toLocaleString("it-IT", { minimumFractionDigits: decimali, maximumFractionDigits: decimali });
+  return (n < 0 ? "−" : "") + "€" + Math.abs(n).toLocaleString("it-IT", { minimumFractionDigits: decimali, maximumFractionDigits: decimali, useGrouping: "always" });
 };
 const conSegno = (v, decimali = 2) => (v >= 0 ? "+" : "") + euro(v, decimali);
 const percento = (parte, tot) => (tot > 0 ? Math.round((parte / tot) * 100) : 0);
@@ -58,6 +63,8 @@ export default function Dashboard({ theme = "light" }) {
   const [errore, setErrore] = useState(null);
   const [dati, setDati] = useState(null);
   const [mesiGrafico, setMesiGrafico] = useState(6);
+  const [mostraConti, setMostraConti] = useState(false);
+  const [contoAperto, setContoAperto] = useState(null);
 
   useEffect(() => {
     carica();
@@ -67,15 +74,17 @@ export default function Dashboard({ theme = "light" }) {
     setCaricamento(true);
     setErrore(null);
     try {
-      const [transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci] = await Promise.all([
+      const [transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti] = await Promise.all([
         listaTransazioniDashboard(),
         getImpostazioni(),
         listaTransazioniRicorrenti(),
         listaObiettivi(),
         listaVersamentiObiettivi(),
         listaBuoni(),
+        listaConti(),
+        listaTrasferimenti(),
       ]);
-      setDati({ transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci });
+      setDati({ transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti });
     } catch (err) {
       setErrore(err.message || "Non sono riuscito a caricare la dashboard.");
     } finally {
@@ -102,23 +111,25 @@ export default function Dashboard({ theme = "light" }) {
   const nomeMese = etichettaMese(chiaveOggi).split(" ")[0];
   const nomeMeseMin = nomeMese.toLowerCase();
 
-  const { transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci } = dati;
+  const { transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti } = dati;
   const ratio = {
     Risparmio: Number(impostazioni.split_risparmio),
     Bisogno: Number(impostazioni.split_bisogno),
     Desiderio: Number(impostazioni.split_desiderio),
   };
 
-  const disponibile = transazioni.reduce((s, t) => s + (Number(t.importo) || 0), 0);
-  // non spendibile = libretto, buoni, obbligazioni, fondo trading + soldi negli obiettivi
+  // Conti: saldo iniziale + transazioni ± trasferimenti. "Disponibile" = solo i conti spendibili.
+  const saldi = saldiConti(conti, transazioni, trasferimenti).map((cn, i) => ({ ...cn, colore: coloreConto(cn, i) }));
+  const inConti = totaleConti(saldi);
+  const disponibile = disponibileSpendibile(saldi);
   const obiettiviCollegati = collegaVersamentiAObiettivi(obiettivi, versamenti);
-  const nonSpendibile = voci.reduce((s, v) => s + (Number(v.importo) || 0), 0) + totaleObiettivi(obiettiviCollegati);
-  const patrimonio = disponibile + nonSpendibile;
+  const inObiettivi = totaleObiettivi(obiettiviCollegati);
+  const inVoci = voci.reduce((s, v) => s + (Number(v.importo) || 0), 0);
+  const patrimonio = inConti + inObiettivi + inVoci;
 
   const chiavi12 = chiaviUltimiMesi(12, oggi);
   const serie12 = serieEntrateUscite(transazioni, chiavi12);
   const meseCorrente = serie12[serie12.length - 1];
-  const sparkSaldo = saldoFineMese(transazioni, chiavi12).map((v, i) => ({ chiave: chiavi12[i], saldo: v }));
   const serieGrafico = serie12.slice(-mesiGrafico).map((r) => ({ ...r, corto: r.mese.slice(0, 3) }));
   // tacche "tonde" sull'asse verticale (ogni 500 € o 1.000 €)
   const valoriAsse = serieGrafico.flatMap((r) => [r.entrate, r.uscite, r.netto]);
@@ -169,6 +180,16 @@ export default function Dashboard({ theme = "light" }) {
   };
   const colMacro = { Risparmio: "var(--ris)", Bisogno: "var(--bis)", Desiderio: "var(--des)" };
 
+  const contoScelto = saldi.find((cn) => cn.id === contoAperto);
+  if (contoScelto) {
+    return (
+      <div className="db" style={vars}>
+        <style>{CSS}</style>
+        <DettaglioConto conto={contoScelto} conti={saldi} transazioni={transazioni} trasferimenti={trasferimenti} onIndietro={() => setContoAperto(null)} />
+      </div>
+    );
+  }
+
   return (
     <div className="db" style={vars}>
       <style>{CSS}</style>
@@ -183,23 +204,44 @@ export default function Dashboard({ theme = "light" }) {
       </div>
 
       <div className="db-grid">
-        {/* DISPONIBILE */}
-        <section className="db-card db-hero">
-          <div className="db-hero-top">
-            <div>
-              <div className="db-label">Disponibile sui conti</div>
-              <div className="db-hint">Il massimo che puoi spendere o mettere da parte. Obiettivi, libretto, buoni e fondo trading sono esclusi.</div>
+        {/* PATRIMONIO E CONTI */}
+        <section className={`db-card db-patr${mostraConti ? " open" : ""}`}>
+          <div className="db-patr-top">
+            <CartaPatrimonio totale={patrimonio} />
+            <div className="db-comp-box">
+              <div className="db-comp" aria-hidden="true">
+                {patrimonio > 0 &&
+                  [
+                    [inConti, "var(--ent)"],
+                    [inObiettivi, "var(--ris)"],
+                    [inVoci, "var(--gold)"],
+                  ].map(([v, colr], i) => (v > 0 ? <span key={i} style={{ width: `${(v / patrimonio) * 100}%`, background: colr }} /> : null))}
+              </div>
+              <div className="db-comp-leg">
+                {[
+                  ["Conti", inConti, "var(--ent)"],
+                  ["Obiettivi", inObiettivi, "var(--ris)"],
+                  ["Libretto, buoni e trading", inVoci, "var(--gold)"],
+                ].map(([n, v, colr]) => (
+                  <div key={n}>
+                    <span className="k">
+                      <i style={{ background: colr }} />
+                      {n} · {percento(v, patrimonio)}%
+                    </span>
+                    <span className="v">{euro(v)}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <span className="db-wallet" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 7a2 2 0 0 1 2-2h12v4" />
-                <path d="M3 7v10a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z" />
-                <circle cx="16" cy="14" r="1.2" fill="currentColor" />
-              </svg>
-            </span>
           </div>
 
-          <NumeroAdattivo valore={disponibile} max={48} colore={disponibile < 0 ? col.des : c.ink} />
+          <div className="db-spend">
+            <div>
+              <div className="db-label">Disponibile sui conti</div>
+              <div className="db-small">Il massimo che puoi spendere o mettere da parte{inConti !== disponibile ? " · esclusi i conti non spendibili" : ""}</div>
+            </div>
+            <NumeroAdattivo valore={disponibile} max={26} min={16} colore={disponibile < 0 ? col.des : c.ink} destra />
+          </div>
 
           {meseCorrente.entrate > 0 || meseCorrente.uscite > 0 ? (
             <div className="db-row-wrap">
@@ -209,38 +251,59 @@ export default function Dashboard({ theme = "light" }) {
               </span>
               <span className="db-small">entrate − uscite di {nomeMeseMin}</span>
             </div>
-          ) : (
-            <span className="db-small">Nessuna transazione ancora a {nomeMeseMin}.</span>
-          )}
+          ) : null}
 
-          <div style={{ height: 56 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={sparkSaldo} margin={{ top: 6, right: 6, bottom: 2, left: 6 }}>
-                <defs>
-                  <linearGradient id="db-spark" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor={c.gold} stopOpacity={0.22} />
-                    <stop offset="1" stopColor={c.gold} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <Area type="monotone" dataKey="saldo" stroke={c.gold} strokeWidth={2} fill="url(#db-spark)" isAnimationActive={false} dot={false} activeDot={{ r: 4, fill: c.gold, stroke: c.surfaceRaised, strokeWidth: 2 }} />
-                <Tooltip
-                  cursor={false}
-                  content={({ active, payload }) =>
-                    active && payload?.length ? (
-                      <div className="db-tip">
-                        <b>Fine {etichettaMese(payload[0].payload.chiave).toLowerCase()}</b>
-                        <div className="db-tip-r">
-                          <span>Disponibile</span>
-                          <span>{euro(payload[0].value)}</span>
-                        </div>
-                      </div>
-                    ) : null
-                  }
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="db-small" style={{ marginTop: -8 }}>andamento negli ultimi 12 mesi</div>
+          <button type="button" className="db-toggle" aria-expanded={mostraConti} onClick={() => setMostraConti(!mostraConti)}>
+            {mostraConti ? "Nascondi i conti" : "Vedi tutti i conti"} <span className="chev">▾</span>
+          </button>
+
+          {mostraConti && (
+            <div className="db-accts">
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div className="db-grp" style={{ "--gc": "var(--ent)" }}>
+                  <h3>
+                    Conti <small>{euro(inConti)}</small>
+                  </h3>
+                </div>
+                {saldi.length === 0 ? (
+                  <div className="db-small" style={{ marginTop: 10 }}>Nessun conto. Aggiungine uno in Impostazioni.</div>
+                ) : (
+                  <>
+                    <div className="db-acards">
+                      {saldi.map((cn) => (
+                        <CartaConto key={cn.id} conto={cn} onClick={() => setContoAperto(cn.id)} />
+                      ))}
+                    </div>
+                    <div className="db-small">Tocca una carta per vedere i movimenti del conto.</div>
+                  </>
+                )}
+              </div>
+              <div className="db-grp" style={{ "--gc": "var(--ris)" }}>
+                <h3>
+                  Obiettivi <small>{euro(inObiettivi)}</small>
+                </h3>
+                {obiettiviCollegati.length === 0 && <div className="db-row db-small">Nessun obiettivo.</div>}
+                {obiettiviCollegati.map((o) => (
+                  <div key={o.id} className="db-row">
+                    <span>{o.nome}</span>
+                    <span className="num">{euro(accumulatoObiettivo(o))}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="db-grp" style={{ "--gc": "var(--gold)" }}>
+                <h3>
+                  Non spendibile <small>{euro(inVoci)}</small>
+                </h3>
+                {voci.length === 0 && <div className="db-row db-small">Nessuna voce in Patrimonio.</div>}
+                {voci.map((v) => (
+                  <div key={v.id} className="db-row">
+                    <span>{v.nome}</span>
+                    <span className="num">{euro(v.importo)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* KPI */}
@@ -270,24 +333,6 @@ export default function Dashboard({ theme = "light" }) {
             <MiniBarre valori={serie12.slice(-6).map((r) => r.uscite)} colore="var(--des)" etichette={[serie12[6].mese.slice(0, 3), serie12[11].mese.slice(0, 3)]} />
           </section>
 
-          <section className="db-card db-kpi">
-            <div className="db-label">
-              <i className="db-dot" style={{ background: "var(--gold)" }} />
-              Patrimonio totale
-            </div>
-            <div className="db-kpi-v">{euro(patrimonio)}</div>
-            <div className="db-small">di cui {euro(nonSpendibile, 0)} non spendibili (obiettivi, libretto, buoni…)</div>
-            <div>
-              <div className="db-stack" style={{ height: 10 }} aria-hidden="true">
-                {patrimonio > 0 && <span style={{ width: `${Math.max(0, (disponibile / patrimonio) * 100)}%`, background: "var(--ink-soft)" }} />}
-                {patrimonio > 0 && <span style={{ width: `${(nonSpendibile / patrimonio) * 100}%`, background: "var(--gold)" }} />}
-              </div>
-              <div className="db-mini-l">
-                <span>conti {percento(Math.max(0, disponibile), patrimonio)}%</span>
-                <span>non spendibile {percento(nonSpendibile, patrimonio)}%</span>
-              </div>
-            </div>
-          </section>
         </div>
 
         {/* BUDGET DEL MESE */}
@@ -679,7 +724,7 @@ function EtichettaUltimo({ x, y, value, index, ultimo, oro, testo }) {
  * Il saldo in grande: si rimpicciolisce da solo se non entra nella
  * card, invece di uscirne. Euro e centesimi più piccoli.
  */
-function NumeroAdattivo({ valore, max = 48, min = 18, colore }) {
+function NumeroAdattivo({ valore, max = 48, min = 18, colore, destra = false }) {
   const boxRef = useRef(null);
   const testoRef = useRef(null);
   const [intera, decimali] = Math.abs(valore).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).split(",");
@@ -704,7 +749,7 @@ function NumeroAdattivo({ valore, max = 48, min = 18, colore }) {
   }, [valore, max, min]);
 
   return (
-    <div ref={boxRef} style={{ width: "100%", minWidth: 0, overflow: "hidden" }}>
+    <div ref={boxRef} style={{ width: destra ? "auto" : "100%", flex: destra ? "1 1 auto" : undefined, textAlign: destra ? "right" : "left", minWidth: 0, overflow: "hidden" }}>
       <span ref={testoRef} className="db-big" style={{ fontSize: max, color: colore }}>
         {valore < 0 ? "−" : ""}
         <span className="cur">€</span>
@@ -712,6 +757,172 @@ function NumeroAdattivo({ valore, max = 48, min = 18, colore }) {
         <span className="dec">,{decimali}</span>
       </span>
     </div>
+  );
+}
+
+/* ---------------------------------------------------------------
+   Carte: patrimonio totale (carta di Bilancio) e una per conto.
+   Sono carte "realistiche" ma generiche: nessun logo o design di
+   banche vere, il nome del conto scritto in chiaro e il colore
+   scelto in Impostazioni.
+----------------------------------------------------------------*/
+function Contactless() {
+  return (
+    <svg className="nfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M8.5 7.5a6 6 0 0 1 0 9M12 5a9.5 9.5 0 0 1 0 14M15.5 3a13 13 0 0 1 0 18" />
+    </svg>
+  );
+}
+
+function ImportoCarta({ valore }) {
+  const [intera, decimali] = Math.abs(Number(valore) || 0)
+    .toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" })
+    .split(",");
+  return (
+    <div className="amt">
+      {valore < 0 ? "−" : ""}
+      <span className="c">€</span>
+      {intera}
+      <span className="d">,{decimali}</span>
+    </div>
+  );
+}
+
+function CartaPatrimonio({ totale }) {
+  const oggi = new Date().toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "numeric" }).replace(/\//g, ".");
+  return (
+    <div className="cc p-card" aria-label={`Patrimonio totale ${euro(totale)}`}>
+      <div className="top">
+        <div className="brandmark">
+          <span>B</span>Bilancio
+        </div>
+        <div className="kind" style={{ textAlign: "right" }}>
+          Patrimonio
+          <br />
+          totale
+        </div>
+      </div>
+      <div className="mid">
+        <div className="chip" />
+        <Contactless />
+      </div>
+      <div className="bot">
+        <div style={{ minWidth: 0 }}>
+          <div className="lbl2">Tutto quello che hai</div>
+          <ImportoCarta valore={totale} />
+        </div>
+        <div className="tiny">al {oggi}</div>
+      </div>
+    </div>
+  );
+}
+
+function sfondoCarta(colore) {
+  return `linear-gradient(135deg, ${colore} 0%, color-mix(in srgb, ${colore} 55%, #000) 100%)`;
+}
+
+const dataBreve = (d) => new Date(String(d).slice(0, 10) + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric" });
+
+function CartaConto({ conto, onClick }) {
+  const Tag = onClick ? "button" : "div";
+  const dal = conto.data_saldo_iniziale ? dataBreve(conto.data_saldo_iniziale) : null;
+  return (
+    <Tag type={onClick ? "button" : undefined} className="cc" onClick={onClick} aria-label={onClick ? `Apri ${conto.nome}` : undefined} style={{ background: sfondoCarta(conto.colore) }}>
+      <div className="top">
+        <div style={{ minWidth: 0 }}>
+          <div className="name">{conto.nome}</div>
+          <div className="kind">
+            {conto.tipo || "Conto"}
+            {conto.spendibile === false ? " · non spendibile" : ""}
+          </div>
+        </div>
+        <Contactless />
+      </div>
+      <div className="mid">
+        <div className="chip" />
+      </div>
+      <div className="bot">
+        <div style={{ minWidth: 0 }}>
+          <div className="lbl2">Saldo</div>
+          <ImportoCarta valore={conto.saldo} />
+        </div>
+        {dal && <div className="tiny">dal {dal}</div>}
+      </div>
+    </Tag>
+  );
+}
+
+function DettaglioConto({ conto, conti, transazioni, trasferimenti, onIndietro }) {
+  const { movimenti, riepilogo } = movimentiConto(conto, transazioni, trasferimenti);
+  const nomeConto = (id) => conti.find((cn) => cn.id === id)?.nome || "conto eliminato";
+  const iniziale = Number(conto.saldo_iniziale) || 0;
+  const dal = conto.data_saldo_iniziale ? dataBreve(conto.data_saldo_iniziale) : null;
+
+  return (
+    <>
+      <button type="button" className="db-back" onClick={onIndietro}>
+        ← Torna al patrimonio
+      </button>
+      <div className="db-acc-head">
+        <div className="db-card" style={{ gap: 16 }}>
+          <CartaConto conto={conto} />
+          <div className="db-facts">
+            {[
+              ["Saldo iniziale", euro(iniziale), dal ? `al ${dal}` : "non impostato"],
+              ["Entrate", euro(riepilogo.entrate), dal ? `dal ${dal}` : "in totale"],
+              ["Uscite", euro(riepilogo.uscite), dal ? `dal ${dal}` : "in totale"],
+              ["Trasferimenti", conSegno(riepilogo.trasferimentiIn - riepilogo.trasferimentiOut), `${euro(riepilogo.trasferimentiIn)} in · ${euro(riepilogo.trasferimentiOut)} out`],
+            ].map(([t, v, sub]) => (
+              <div key={t} className="db-fact">
+                <div className="db-label">{t}</div>
+                <div className="v">{v}</div>
+                <div className="db-small">{sub}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="db-card db-flat" style={{ alignContent: "start" }}>
+          <h2>Come si calcola</h2>
+          <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
+            Saldo iniziale ({euro(iniziale)}
+            {dal ? ` al ${dal}` : ""}) + entrate − uscite di questo conto ± trasferimenti con gli altri conti = <b style={{ color: "var(--ink)" }}>{euro(conto.saldo)}</b>. Se non
+            coincide con l'app della banca, correggi il saldo iniziale in Impostazioni → Conti oppure aggiungi il movimento che manca.
+          </p>
+          {conto.spendibile === false && (
+            <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
+              Questo conto è segnato come <b>non spendibile</b>: conta nel patrimonio totale ma non nel "Disponibile sui conti".
+            </p>
+          )}
+        </div>
+      </div>
+      <section className="db-card">
+        <div className="db-h">
+          <h2>Movimenti del conto</h2>
+          <span className="db-small">{movimenti.length} movimenti</span>
+        </div>
+        <div className="db-list">
+          {movimenti.map((m) => {
+            if (m.tipo === "trasferimento") {
+              const t = m.trasferimento;
+              return (
+                <Riga
+                  key={`tr-${m.id}`}
+                  icona="⇄"
+                  titolo={`${nomeConto(t.da_conto_id)} → ${nomeConto(t.a_conto_id)}`}
+                  sotto={`${dataBreve(t.data)}${t.nota ? ` · ${t.nota}` : ""} · trasferimento, non conta nel budget`}
+                  importo={conSegno(m.effetto)}
+                  entrata={m.effetto > 0}
+                />
+              );
+            }
+            const t = m.transazione;
+            const cat = separaEmoji(t.categorie?.sottocategoria || "");
+            return <Riga key={`tx-${m.id}`} icona={cat.emoji} titolo={t.descrizione} sotto={`${dataBreve(t.data)} · ${cat.nome}`} importo={conSegno(m.effetto)} entrata={m.effetto > 0} />;
+          })}
+          <Riga icona="◷" titolo="Saldo iniziale" sotto={dal ? `${dal} · impostato in Impostazioni` : "non impostato · puoi metterlo in Impostazioni → Conti"} importo={euro(iniziale)} />
+        </div>
+      </section>
+    </>
   );
 }
 
@@ -729,8 +940,7 @@ const CSS = `
 .db-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
 .db-card { background: var(--raised); border: 1px solid var(--line); border-radius: 18px; padding: 20px; box-shadow: var(--shadow); min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .db-flat { background: var(--surface); box-shadow: none; }
-.db-hero { grid-column: span 5; }
-.db-kpis { grid-column: span 7; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.db-kpis { grid-column: span 12; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .db-budget { grid-column: span 7; }
 .db-goal { grid-column: span 5; }
 .db-cat, .db-trend { grid-column: span 12; }
@@ -751,7 +961,6 @@ const CSS = `
 .db-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 
 .db-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.db-wallet { width: 36px; height: 36px; border-radius: 10px; background: var(--gold-soft); color: var(--gold); display: grid; place-items: center; flex: none; }
 .db-big { display: inline-block; white-space: nowrap; font-family: 'Inter', sans-serif; font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
 .db-big .cur { font-size: .52em; font-weight: 500; vertical-align: .6em; margin-right: .1em; color: var(--ink-soft); }
 .db-big .dec { font-size: .48em; font-weight: 500; vertical-align: .8em; color: var(--ink-soft); }
@@ -843,4 +1052,64 @@ const CSS = `
 .db-riga .a { font-weight: 500; white-space: nowrap; }
 .db-riga .a.in { color: var(--ris); }
 @media (prefers-reduced-motion: reduce) { .db-fill, .db-catrow .bar span { transition: none; } }
+
+/* patrimonio e carte */
+.db-patr { grid-column: span 12; gap: 18px; }
+.db-patr-top { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: center; }
+@media (max-width: 820px) { .db-patr-top { grid-template-columns: minmax(0, 1fr); } }
+.db-comp-box { display: grid; gap: 14px; }
+.db-comp { display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--line-soft); }
+.db-comp span { display: block; height: 100%; }
+.db-comp-leg { display: flex; flex-wrap: wrap; gap: 10px 22px; }
+.db-comp-leg div { display: flex; flex-direction: column; gap: 2px; }
+.db-comp-leg .k { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); }
+.db-comp-leg .k i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.db-comp-leg .v { font-size: 17px; font-weight: 600; }
+.db-spend { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.db-toggle { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-top: 1px solid var(--line-soft); margin: 0 -20px -20px; width: calc(100% + 40px); border-radius: 0 0 18px 18px; font-weight: 600; font-size: 14px; color: var(--gold); }
+.db-toggle:hover { background: var(--gold-soft); }
+.db-toggle .chev { transition: transform .2s; }
+.db-patr.open .db-toggle { border-radius: 0; border-bottom: 1px solid var(--line-soft); margin-bottom: 0; }
+.db-patr.open .chev { transform: rotate(180deg); }
+.db-accts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 22px; }
+@media (max-width: 820px) { .db-accts { grid-template-columns: minmax(0, 1fr); } }
+.db-grp h3 { font-family: 'Fraunces', serif; font-weight: 500; font-size: 16px; margin: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid var(--gc); }
+.db-grp h3 small { font-family: 'Inter', sans-serif; font-size: 15px; font-weight: 600; }
+.db-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+.db-row:last-child { border-bottom: 0; }
+.db-row .num { font-weight: 600; white-space: nowrap; }
+.db-acards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 320px); gap: 16px; overflow-x: auto; padding: 12px 2px 14px; scroll-snap-type: x mandatory; }
+.db-acards > * { scroll-snap-align: start; }
+
+.cc { position: relative; aspect-ratio: 1.586; width: 100%; max-width: 440px; border-radius: 18px; padding: 5.5% 6.5%; color: #fff; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 0 18px 40px -22px rgba(0,0,0,.65), inset 0 1px 0 rgba(255,255,255,.25); isolation: isolate; text-align: left; border: 0; font: inherit; }
+.cc::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(120% 90% at 100% 0%, rgba(255,255,255,.22), transparent 55%), radial-gradient(90% 70% at 0% 100%, rgba(0,0,0,.25), transparent 60%); }
+.cc::after { content: ""; position: absolute; inset: 0; z-index: -1; background: repeating-linear-gradient(115deg, rgba(255,255,255,.03) 0 2px, transparent 2px 7px); }
+button.cc { cursor: pointer; transition: transform .15s; }
+button.cc:hover { transform: translateY(-3px); }
+button.cc:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.cc .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.cc .name { font-weight: 700; font-size: clamp(15px, 2.4vw, 19px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc .kind { font-size: 12px; opacity: .8; margin-top: 2px; }
+.cc .mid { display: flex; align-items: center; gap: 12px; }
+.cc .chip { width: 16%; max-width: 52px; aspect-ratio: 1.3; border-radius: 7px; background: linear-gradient(135deg, #f6e3a1, #c9a44c 45%, #f1d98a 60%, #b48a33); position: relative; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+.cc .chip::before { content: ""; position: absolute; inset: 22% 30%; border: 1px solid rgba(0,0,0,.18); border-radius: 3px; }
+.cc .chip::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid rgba(0,0,0,.18); }
+.cc .nfc { width: 26px; height: 26px; opacity: .85; flex: none; }
+.cc .lbl2 { font-size: 12px; opacity: .8; }
+.cc .amt { font-size: clamp(22px, 4.4vw, 34px); font-weight: 600; letter-spacing: -.01em; line-height: 1.05; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc .amt .c { font-size: .52em; font-weight: 500; vertical-align: .6em; margin-right: .08em; opacity: .75; }
+.cc .amt .d { font-size: .48em; font-weight: 500; vertical-align: .8em; opacity: .75; }
+.cc .bot { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+.cc .tiny { font-size: 11px; opacity: .75; text-align: right; flex: none; }
+.p-card { max-width: 520px; background: linear-gradient(135deg, #2a2112 0%, #5a4519 38%, #a97a22 62%, #3a2d12 100%); color: #fbf3dc; }
+.p-card .brandmark { display: flex; align-items: center; gap: 8px; font-family: 'Fraunces', serif; font-size: clamp(16px, 2.6vw, 21px); }
+.p-card .brandmark span { width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid #f1d98a; display: grid; place-items: center; font-size: 13px; }
+
+/* dettaglio conto */
+.db-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-weight: 600; color: var(--gold); font-size: 14px; align-self: flex-start; }
+.db-acc-head { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .db-acc-head { grid-template-columns: minmax(0, 1fr); } }
+.db-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.db-fact { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.db-fact .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
 `;
