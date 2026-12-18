@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { PALETTE, MACRO, inputStyle } from "../theme.js";
-import { sommaSplit, splitValido, validaConto, validaCategoria } from "../calc.js";
-import { listaConti, creaConto, eliminaConto, listaCategorie, creaCategoria, eliminaCategoria, getImpostazioni, aggiornaImpostazioni } from "../lib/api.js";
+import { PALETTE, MACRO, inputStyle, COLORI_CARTE, coloreConto } from "../theme.js";
+import { sommaSplit, splitValido, validaConto, validaCategoria, saldiConti, validaSaldoIniziale } from "../calc.js";
+import { listaConti, creaConto, eliminaConto, aggiornaConto, datiSaldi, listaCategorie, creaCategoria, eliminaCategoria, getImpostazioni, aggiornaImpostazioni } from "../lib/api.js";
 
 export default function Impostazioni({ theme = "light" }) {
   const c = PALETTE[theme];
@@ -56,6 +56,20 @@ function SezioneConti({ c, conti, setConti, setErrore }) {
   const [nome, setNome] = useState("");
   const [erroreNome, setErroreNome] = useState(null);
   const [inCorso, setInCorso] = useState(false);
+  const [movimenti, setMovimenti] = useState({ transazioni: [], trasferimenti: [] });
+
+  // Transazioni e trasferimenti servono solo per mostrare il saldo di oggi di ogni conto.
+  async function caricaMovimenti() {
+    try {
+      const d = await datiSaldi();
+      setMovimenti({ transazioni: d.transazioni, trasferimenti: d.trasferimenti });
+    } catch {
+      /* il saldo di oggi è solo informativo */
+    }
+  }
+  useEffect(() => {
+    caricaMovimenti();
+  }, []);
 
   async function aggiungi() {
     const errori = validaConto(nome, conti.map((cn) => cn.nome));
@@ -83,27 +97,139 @@ function SezioneConti({ c, conti, setConti, setErrore }) {
     }
   }
 
+  const saldi = saldiConti(conti, movimenti.transazioni, movimenti.trasferimenti);
+
   return (
     <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 16, padding: 20 }}>
-      <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, marginBottom: 12 }}>Conti</div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
-        {conti.map((cn) => (
-          <span key={cn.id} style={{ fontSize: 13, padding: "6px 10px", borderRadius: 20, background: c.bg, border: `1px solid ${c.line}`, display: "flex", alignItems: "center", gap: 8 }}>
-            {cn.nome}
-            <button onClick={() => rimuovi(cn)} aria-label={`Rimuovi ${cn.nome}`} style={{ color: c.inkSoft, fontSize: 13, lineHeight: 1 }}>
-              ×
-            </button>
-          </span>
+      <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, marginBottom: 4 }}>Conti</div>
+      <div style={{ fontSize: 12, color: c.inkSoft, marginBottom: 6, maxWidth: "70ch", lineHeight: 1.5 }}>
+        Per ogni conto scrivi il <b>saldo iniziale</b>: quanti soldi avevi in una certa data (per esempio quelli che vedi oggi nell'app della banca). Da quella data in poi il sito aggiunge e toglie le transazioni e i
+        trasferimenti del conto. Il saldo iniziale non è un'entrata: non cambia il budget. Un conto <b>non spendibile</b> (es. un pocket di risparmio) conta nel patrimonio totale ma non nel "Disponibile sui conti".
+      </div>
+
+      <div>
+        {saldi.map((cn, i) => (
+          <RigaConto key={cn.id} c={c} conto={cn} indice={i} onSalvato={(agg) => setConti(conti.map((x) => (x.id === agg.id ? agg : x)))} onElimina={() => rimuovi(cn)} setErrore={setErrore} />
         ))}
       </div>
-      <div style={{ display: "flex", gap: 8, maxWidth: 320 }}>
+
+      <div style={{ display: "flex", gap: 8, maxWidth: 360, marginTop: 14 }}>
         <div style={{ flex: 1 }}>
-          <input value={nome} onChange={(e) => setNome(e.target.value)} placeholder="es. N26" style={inputStyle(c, erroreNome)} />
+          <input value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Nuovo conto, es. Revolut Pocket" style={inputStyle(c, erroreNome)} />
           {erroreNome && <div style={{ fontSize: 11, color: "#A6403A", marginTop: 3 }}>{erroreNome}</div>}
         </div>
-        <button onClick={aggiungi} disabled={inCorso} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "0 14px", fontSize: 13, fontWeight: 500, height: 38 }}>
+        <button onClick={aggiungi} disabled={inCorso} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "0 14px", fontSize: 13, fontWeight: 500, height: 38, marginTop: 4 }}>
           {inCorso ? "…" : "Aggiungi"}
         </button>
+      </div>
+    </div>
+  );
+}
+
+function RigaConto({ c, conto, indice, onSalvato, onElimina, setErrore }) {
+  const iniziali = () => ({
+    saldo_iniziale: conto.saldo_iniziale != null ? String(Number(conto.saldo_iniziale)) : "0",
+    data_saldo_iniziale: conto.data_saldo_iniziale || "",
+    tipo: conto.tipo || "",
+    colore: coloreConto(conto, indice),
+    spendibile: conto.spendibile !== false,
+  });
+  const [v, setV] = useState(iniziali);
+  const [errori, setErrori] = useState({});
+  const [stato, setStato] = useState(null); // null | "salvo" | "salvato"
+  const [confermaElimina, setConfermaElimina] = useState(false);
+
+  const cambiato = JSON.stringify(v) !== JSON.stringify(iniziali());
+
+  async function salva() {
+    const e = validaSaldoIniziale(v);
+    setErrori(e);
+    if (Object.keys(e).length > 0) return;
+    setStato("salvo");
+    try {
+      const agg = await aggiornaConto(conto.id, v);
+      onSalvato(agg);
+      setStato("salvato");
+    } catch (err) {
+      setStato(null);
+      setErrore(err.message || "Non sono riuscito a salvare il conto. Hai eseguito il passo 8 su Supabase?");
+    }
+  }
+
+  const etichetta = { fontSize: 11, color: c.inkSoft };
+  const saldo = Number(conto.saldo) || 0;
+
+  return (
+    <div style={{ borderTop: `1px solid ${c.line}`, padding: "14px 0", display: "grid", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ width: 34, height: 22, borderRadius: 5, background: `linear-gradient(135deg, ${v.colore}, color-mix(in srgb, ${v.colore} 55%, #000))`, boxShadow: "0 2px 6px -2px rgba(0,0,0,.4)" }} aria-hidden="true" />
+          <span style={{ fontWeight: 600, fontSize: 14 }}>{conto.nome}</span>
+          {!v.spendibile && <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: c.bg, border: `1px solid ${c.line}`, color: c.inkSoft }}>non spendibile</span>}
+        </div>
+        <div style={{ fontSize: 12, color: c.inkSoft }}>
+          saldo oggi <b style={{ color: saldo < 0 ? "#A6403A" : c.ink, fontSize: 14 }}>€{saldo.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+        <div>
+          <label style={etichetta}>Saldo iniziale (€)</label>
+          <input type="number" step="0.01" value={v.saldo_iniziale} onChange={(e) => { setV({ ...v, saldo_iniziale: e.target.value }); setStato(null); }} style={inputStyle(c, errori.saldo_iniziale)} />
+          {errori.saldo_iniziale && <div style={{ fontSize: 11, color: "#A6403A", marginTop: 3 }}>{errori.saldo_iniziale}</div>}
+        </div>
+        <div>
+          <label style={etichetta}>Alla data</label>
+          <input type="date" value={v.data_saldo_iniziale} onChange={(e) => { setV({ ...v, data_saldo_iniziale: e.target.value }); setStato(null); }} style={inputStyle(c, errori.data_saldo_iniziale)} />
+          {errori.data_saldo_iniziale && <div style={{ fontSize: 11, color: "#A6403A", marginTop: 3 }}>{errori.data_saldo_iniziale}</div>}
+        </div>
+        <div>
+          <label style={etichetta}>Tipo (sulla carta)</label>
+          <input value={v.tipo} onChange={(e) => { setV({ ...v, tipo: e.target.value }); setStato(null); }} placeholder="es. Carta prepagata" style={inputStyle(c, false)} />
+        </div>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={etichetta}>Colore della carta</span>
+          {COLORI_CARTE.map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-label={`Colore ${k}`}
+              aria-pressed={v.colore === k}
+              onClick={() => { setV({ ...v, colore: k }); setStato(null); }}
+              style={{ width: 28, height: 28, borderRadius: 8, background: k, border: v.colore === k ? `2px solid ${c.ink}` : "2px solid transparent", boxShadow: "inset 0 0 0 1px rgba(0,0,0,.15)" }}
+            />
+          ))}
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+          <input type="checkbox" checked={v.spendibile} onChange={(e) => { setV({ ...v, spendibile: e.target.checked }); setStato(null); }} />
+          Conta come spendibile
+        </label>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <button onClick={salva} disabled={!cambiato || stato === "salvo"} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 500, opacity: !cambiato || stato === "salvo" ? 0.5 : 1 }}>
+          {stato === "salvo" ? "Salvo…" : "Salva"}
+        </button>
+        {stato === "salvato" && !cambiato && <span style={{ fontSize: 12, color: MACRO.Risparmio.light }}>✓ Salvato</span>}
+        <span style={{ flex: 1 }} />
+        {!confermaElimina ? (
+          <button onClick={() => setConfermaElimina(true)} style={{ fontSize: 12, color: c.inkSoft }}>
+            Elimina conto
+          </button>
+        ) : (
+          <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+            Eliminare {conto.nome}?
+            <button onClick={() => setConfermaElimina(false)} style={{ fontSize: 12, color: c.inkSoft }}>
+              Annulla
+            </button>
+            <button onClick={onElimina} style={{ fontSize: 12, color: "#fff", background: "#A6403A", borderRadius: 6, padding: "4px 10px" }}>
+              Sì, elimina
+            </button>
+          </span>
+        )}
       </div>
     </div>
   );
