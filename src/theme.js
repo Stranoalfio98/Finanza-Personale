@@ -50,3 +50,11 @@ export function inputStyle(c, hasError) {
     fontSize: 13,
   };
 }
+
+// Colori tra cui scegliere per la carta di ogni conto (Impostazioni → Conti).
+export const COLORI_CARTE = ["#1F4E8C", "#5B3F86", "#1E6B4F", "#2B2F36", "#A8452F", "#8C6A12", "#0E6E7A", "#9C2F5C"];
+
+/** Colore della carta di un conto: quello scelto, altrimenti uno a rotazione. */
+export function coloreConto(conto, indice = 0) {
+  return conto?.colore || COLORI_CARTE[indice % COLORI_CARTE.length];
+}
