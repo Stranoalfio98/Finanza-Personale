@@ -515,3 +515,106 @@ export function budgetDelMese(riga, ratio, giorno, giorniMese) {
     macro,
   };
 }
+
+/* ------------------------------------------------------------------
+   CONTI, SALDO INIZIALE E TRASFERIMENTI
+   Il saldo di un conto = saldo iniziale + transazioni del conto +
+   trasferimenti in entrata − trasferimenti in uscita, contando solo i
+   movimenti dalla data del saldo iniziale in poi (quelli prima sono
+   già compresi nel saldo iniziale). I trasferimenti non sono entrate
+   né uscite: non toccano il budget e non cambiano il totale.
+------------------------------------------------------------------ */
+
+const contaDal = (conto) => {
+  const dal = conto.data_saldo_iniziale || null;
+  return (data) => !dal || String(data).slice(0, 10) >= dal;
+};
+
+/** Saldo attuale di un conto. */
+export function saldoConto(conto, transazioni = [], trasferimenti = []) {
+  const conta = contaDal(conto);
+  let saldo = Number(conto.saldo_iniziale) || 0;
+  for (const t of transazioni) {
+    if (t.conto_id === conto.id && conta(t.data)) saldo += Number(t.importo) || 0;
+  }
+  for (const tr of trasferimenti) {
+    if (!conta(tr.data)) continue;
+    const importo = Number(tr.importo) || 0;
+    if (tr.da_conto_id === conto.id) saldo -= importo;
+    if (tr.a_conto_id === conto.id) saldo += importo;
+  }
+  return saldo;
+}
+
+/** Ogni conto con il suo saldo attuale. */
+export function saldiConti(conti = [], transazioni = [], trasferimenti = []) {
+  return conti.map((c) => ({ ...c, saldo: saldoConto(c, transazioni, trasferimenti) }));
+}
+
+/** Somma dei saldi di tutti i conti (spendibili e no). */
+export function totaleConti(saldi = []) {
+  return saldi.reduce((s, c) => s + (Number(c.saldo) || 0), 0);
+}
+
+/**
+ * "Disponibile sui conti": solo i conti spendibili. Un conto segnato
+ * come non spendibile (es. un pocket di risparmio) resta nel patrimonio
+ * totale ma non qui.
+ */
+export function disponibileSpendibile(saldi = []) {
+  return saldi.filter((c) => c.spendibile !== false).reduce((s, c) => s + (Number(c.saldo) || 0), 0);
+}
+
+/**
+ * Movimenti che hanno cambiato il saldo di un conto (dalla data del saldo
+ * iniziale in poi), dal più recente, con un riepilogo. `effetto` è quanto
+ * il movimento ha aggiunto (+) o tolto (−) a QUESTO conto.
+ */
+export function movimentiConto(conto, transazioni = [], trasferimenti = []) {
+  const conta = contaDal(conto);
+  const lista = [];
+  for (const t of transazioni) {
+    if (t.conto_id !== conto.id || !conta(t.data)) continue;
+    lista.push({ tipo: "transazione", id: t.id, data: t.data, ordine: t.created_at || "", effetto: Number(t.importo) || 0, transazione: t });
+  }
+  for (const tr of trasferimenti) {
+    if (!conta(tr.data)) continue;
+    const importo = Number(tr.importo) || 0;
+    if (tr.da_conto_id === conto.id) lista.push({ tipo: "trasferimento", id: tr.id, data: tr.data, ordine: tr.created_at || "", effetto: -importo, trasferimento: tr });
+    else if (tr.a_conto_id === conto.id) lista.push({ tipo: "trasferimento", id: tr.id, data: tr.data, ordine: tr.created_at || "", effetto: importo, trasferimento: tr });
+  }
+  lista.sort((a, b) => b.data.localeCompare(a.data) || String(b.ordine).localeCompare(String(a.ordine)));
+
+  const riepilogo = { entrate: 0, uscite: 0, trasferimentiIn: 0, trasferimentiOut: 0 };
+  for (const m of lista) {
+    if (m.tipo === "transazione") m.effetto >= 0 ? (riepilogo.entrate += m.effetto) : (riepilogo.uscite += -m.effetto);
+    else m.effetto >= 0 ? (riepilogo.trasferimentiIn += m.effetto) : (riepilogo.trasferimentiOut += -m.effetto);
+  }
+  return { movimenti: lista, riepilogo };
+}
+
+/** Valida il form di un trasferimento. Ritorna {} se è tutto a posto. */
+export function validaTrasferimento(form) {
+  const errori = {};
+  if (!form.data) errori.data = "Scegli una data";
+  if (!form.da_conto_id) errori.da_conto_id = "Scegli il conto da cui escono i soldi";
+  if (!form.a_conto_id) errori.a_conto_id = "Scegli il conto su cui arrivano";
+  if (form.da_conto_id && form.a_conto_id && form.da_conto_id === form.a_conto_id) {
+    errori.a_conto_id = "I due conti devono essere diversi";
+  }
+  const importo = Number(form.importo);
+  if (!form.importo || Number.isNaN(importo) || importo <= 0) errori.importo = "Inserisci un importo maggiore di zero";
+  return errori;
+}
+
+/** Valida il saldo iniziale di un conto (può essere anche negativo o zero). */
+export function validaSaldoIniziale(form) {
+  const errori = {};
+  if (form.saldo_iniziale !== "" && form.saldo_iniziale !== null && form.saldo_iniziale !== undefined && Number.isNaN(Number(form.saldo_iniziale))) {
+    errori.saldo_iniziale = "Inserisci un numero";
+  }
+  if (Number(form.saldo_iniziale) !== 0 && form.saldo_iniziale !== "" && !form.data_saldo_iniziale) {
+    errori.data_saldo_iniziale = "Scegli la data a cui si riferisce il saldo";
+  }
+  return errori;
+}
