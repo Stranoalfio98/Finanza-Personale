@@ -66,7 +66,7 @@ export default function Patrimonio({ theme = "light" }) {
         <div style={{ fontFamily: "'Fraunces', serif", fontSize: 32, marginTop: 4 }}>{euro(netto)}</div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 20px", fontSize: 12, color: c.inkSoft, marginTop: 8 }}>
           <span>
-            Conti, spendibile: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(saldo)}</strong>
+            Conti: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(saldo)}</strong>
           </span>
           <span>
             Obiettivi: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(inObiettivi)}</strong>
