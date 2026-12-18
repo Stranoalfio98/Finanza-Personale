@@ -1,4 +1,5 @@
 import { supabase } from "./supabaseClient.js";
+import { saldiConti, totaleConti } from "../calc.js";
 
 /* ------------------------------------------------------------
    CONTI
@@ -25,10 +26,120 @@ export async function eliminaConto(id) {
   const { error } = await supabase.from("conti").delete().eq("id", id);
   if (error) {
     if (error.code === "23503") {
-      throw new Error("Questo conto è usato da almeno una transazione, non puoi eliminarlo.");
+      throw new Error("Questo conto è usato da almeno una transazione o un trasferimento, non puoi eliminarlo.");
     }
     throw error;
   }
+}
+
+// Saldo iniziale, data, colore della carta, tipo e "spendibile" di un conto.
+export async function aggiornaConto(id, input) {
+  const campi = {};
+  if ("saldo_iniziale" in input) campi.saldo_iniziale = Number(input.saldo_iniziale) || 0;
+  if ("data_saldo_iniziale" in input) campi.data_saldo_iniziale = input.data_saldo_iniziale || null;
+  if ("colore" in input) campi.colore = input.colore || null;
+  if ("tipo" in input) campi.tipo = input.tipo?.trim() || null;
+  if ("spendibile" in input) campi.spendibile = Boolean(input.spendibile);
+  const { data, error } = await supabase.from("conti").update(campi).eq("id", id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+/* ------------------------------------------------------------
+   TRASFERIMENTI tra conti
+------------------------------------------------------------ */
+
+export async function listaTrasferimenti() {
+  const { data, error } = await supabase
+    .from("trasferimenti")
+    .select("*")
+    .order("data", { ascending: false })
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  return data;
+}
+
+export async function creaTrasferimento(input) {
+  const { data: sessione } = await supabase.auth.getUser();
+  const { data, error } = await supabase
+    .from("trasferimenti")
+    .insert({
+      user_id: sessione.user.id,
+      data: input.data,
+      da_conto_id: input.da_conto_id,
+      a_conto_id: input.a_conto_id,
+      importo: Math.abs(Number(input.importo)),
+      nota: input.nota?.trim() || null,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function aggiornaTrasferimento(id, input) {
+  const { data, error } = await supabase
+    .from("trasferimenti")
+    .update({
+      data: input.data,
+      da_conto_id: input.da_conto_id,
+      a_conto_id: input.a_conto_id,
+      importo: Math.abs(Number(input.importo)),
+      nota: input.nota?.trim() || null,
+    })
+    .eq("id", id)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function eliminaTrasferimento(id) {
+  const { error } = await supabase.from("trasferimenti").delete().eq("id", id);
+  if (error) throw error;
+}
+
+/** Tutto quello che serve per calcolare il saldo di ogni conto. */
+export async function datiSaldi() {
+  const [conti, transazioni, trasferimenti] = await Promise.all([
+    listaConti(),
+    supabase.from("transazioni").select("id, data, created_at, importo, conto_id").then(({ data, error }) => {
+      if (error) throw error;
+      return data;
+    }),
+    listaTrasferimenti(),
+  ]);
+  return { conti, transazioni, trasferimenti };
+}
+
+/* ------------------------------------------------------------
+   ELIMINA LE TRANSAZIONI DI UN ANNO
+------------------------------------------------------------ */
+
+// Cosa verrebbe eliminato, prima di chiedere conferma.
+export async function riepilogoAnno(anno) {
+  const dal = `${anno}-01-01`;
+  const al = `${anno + 1}-01-01`;
+  const [tx, tr, ver] = await Promise.all([
+    supabase.from("transazioni").select("id", { count: "exact", head: true }).gte("data", dal).lt("data", al),
+    supabase.from("trasferimenti").select("id", { count: "exact", head: true }).gte("data", dal).lt("data", al),
+    supabase.from("transazioni").select("importo, obiettivo_id").not("obiettivo_id", "is", null).gte("data", dal).lt("data", al),
+  ]);
+  for (const r of [tx, tr, ver]) if (r.error) throw r.error;
+  return {
+    transazioni: tx.count || 0,
+    trasferimenti: tr.count || 0,
+    versamenti: ver.data.length,
+    totaleVersamenti: ver.data.reduce((s, v) => s + Math.abs(Number(v.importo) || 0), 0),
+    obiettivi: new Set(ver.data.map((v) => v.obiettivo_id)).size,
+  };
+}
+
+// Elimina transazioni e trasferimenti dell'anno, tutto insieme (funzione su Supabase).
+export async function eliminaAnno(anno, spostaObiettivi) {
+  const { data, error } = await supabase.rpc("elimina_anno", { anno, sposta_obiettivi: Boolean(spostaObiettivi) });
+  if (error) throw error;
+  return data;
 }
 
 /* ------------------------------------------------------------
@@ -182,7 +293,7 @@ export async function listaTransazioniPerBudget() {
 export async function listaTransazioniDashboard() {
   const { data, error } = await supabase
     .from("transazioni")
-    .select("id, data, created_at, descrizione, importo, conti(nome), categorie(sottocategoria, macrocategoria)")
+    .select("id, data, created_at, descrizione, importo, conto_id, obiettivo_id, conti(nome), categorie(sottocategoria, macrocategoria)")
     .order("data", { ascending: false })
     .order("created_at", { ascending: false });
   if (error) throw error;
@@ -226,10 +337,10 @@ export async function aggiornaImpostazioni(ratio) {
    PATRIMONIO: saldo totale, obiettivi, buoni fruttiferi
 ------------------------------------------------------------ */
 
+// Somma dei saldi di tutti i conti (saldo iniziale + transazioni ± trasferimenti).
 export async function saldoContiTotale() {
-  const { data, error } = await supabase.from("transazioni").select("importo");
-  if (error) throw error;
-  return data.reduce((s, t) => s + Number(t.importo), 0);
+  const { conti, transazioni, trasferimenti } = await datiSaldi();
+  return totaleConti(saldiConti(conti, transazioni, trasferimenti));
 }
 
 export async function listaObiettivi() {
