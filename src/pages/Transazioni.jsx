@@ -1,7 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { PALETTE, MACRO, inputStyle } from "../theme.js";
-import { validaTransazione, MESI_CICLO } from "../calc.js";
-import { listaConti, creaConto, listaCategorie, listaTransazioni, creaTransazione, aggiornaTransazione, eliminaTransazione, listaObiettivi } from "../lib/api.js";
+import { validaTransazione, validaTrasferimento, MESI_CICLO } from "../calc.js";
+import {
+  listaConti,
+  creaConto,
+  listaCategorie,
+  listaTransazioni,
+  creaTransazione,
+  aggiornaTransazione,
+  eliminaTransazione,
+  listaObiettivi,
+  listaTrasferimenti,
+  creaTrasferimento,
+  aggiornaTrasferimento,
+  eliminaTrasferimento,
+  riepilogoAnno,
+  eliminaAnno,
+} from "../lib/api.js";
 
 const OGGI = () => new Date().toISOString().slice(0, 10);
 
@@ -14,6 +29,9 @@ export default function Transazioni({ theme = "light" }) {
   const [categorie, setCategorie] = useState([]);
   const [obiettivi, setObiettivi] = useState([]);
   const [transazioni, setTransazioni] = useState([]);
+  const [trasferimenti, setTrasferimenti] = useState([]);
+  const [modo, setModo] = useState("transazione"); // "transazione" | "trasferimento"
+  const [trasfAperto, setTrasfAperto] = useState(null);
   const [caricamento, setCaricamento] = useState(true);
   const [erroreCaricamento, setErroreCaricamento] = useState(null);
 
@@ -37,8 +55,9 @@ export default function Transazioni({ theme = "light" }) {
     setCaricamento(true);
     setErroreCaricamento(null);
     try {
-      const [c1, c2, o1, t1] = await Promise.all([listaConti(), listaCategorie(), listaObiettivi(), listaTransazioni()]);
+      const [c1, c2, o1, t1, tr1] = await Promise.all([listaConti(), listaCategorie(), listaObiettivi(), listaTransazioni(), listaTrasferimenti()]);
       setConti(c1);
+      setTrasferimenti(tr1);
       setCategorie(c2);
       setObiettivi(o1.filter((o) => o.stato !== "Archiviato"));
       setTransazioni(t1);
@@ -160,9 +179,31 @@ export default function Transazioni({ theme = "light" }) {
 
       {/* Form nuova transazione */}
       <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 16, padding: 20 }}>
-        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, marginBottom: 14 }}>Nuova transazione</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+          <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15 }}>{modo === "trasferimento" ? "Nuovo trasferimento" : "Nuova transazione"}</div>
+          {conti.length > 0 && (
+            <div role="group" aria-label="Tipo di movimento" style={{ display: "inline-flex", border: `1px solid ${c.line}`, borderRadius: 10, overflow: "hidden", background: c.surfaceRaised }}>
+              {[
+                ["transazione", "Spesa o entrata"],
+                ["trasferimento", "Trasferimento"],
+              ].map(([k, l]) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={modo === k}
+                  onClick={() => setModo(k)}
+                  style={{ padding: "8px 14px", fontSize: 13, fontWeight: 600, background: modo === k ? c.gold : "transparent", color: modo === k ? c.surface : c.inkSoft }}
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-        {conti.length === 0 ? (
+        {conti.length > 0 && modo === "trasferimento" ? (
+          <FormTrasferimento c={c} conti={conti} onCreato={(t) => setTrasferimenti([t, ...trasferimenti])} />
+        ) : conti.length === 0 ? (
           <div style={{ fontSize: 13, color: c.inkSoft, marginBottom: 12 }}>
             Non hai ancora nessun conto. Creane uno per iniziare:
             <div style={{ display: "flex", gap: 8, marginTop: 8, maxWidth: 320 }}>
@@ -282,14 +323,31 @@ export default function Transazioni({ theme = "light" }) {
             </tr>
           </thead>
           <tbody>
-            {transazioni.length === 0 && (
+            {transazioni.length === 0 && trasferimenti.length === 0 && (
               <tr>
                 <td colSpan={5} style={{ padding: "24px 16px", textAlign: "center", color: c.inkSoft, fontSize: 13 }}>
                   Nessuna transazione ancora. Aggiungi la prima qui sopra.
                 </td>
               </tr>
             )}
-            {transazioni.map((t) => (
+            {[...transazioni.map((t) => ({ tipo: "tx", data: t.data, ordine: t.created_at || "", t })), ...trasferimenti.map((t) => ({ tipo: "tr", data: t.data, ordine: t.created_at || "", t }))]
+              .sort((a, b) => b.data.localeCompare(a.data) || String(b.ordine).localeCompare(String(a.ordine)))
+              .map(({ tipo, t }) =>
+                tipo === "tr" ? (
+                  <tr key={`tr-${t.id}`} onClick={() => setTrasfAperto(t)} style={{ borderBottom: `1px solid ${c.line}`, cursor: "pointer", background: `${c.gold}0D` }}>
+                    <td style={{ padding: "10px 16px", color: c.inkSoft, fontFamily: "'IBM Plex Mono', monospace" }}>
+                      {new Date(t.data).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}
+                    </td>
+                    <td style={{ padding: "10px 16px", color: c.inkSoft }}>
+                      {conti.find((cn) => cn.id === t.da_conto_id)?.nome} → {conti.find((cn) => cn.id === t.a_conto_id)?.nome}
+                    </td>
+                    <td style={{ padding: "10px 16px" }}>{t.nota || "Trasferimento"}</td>
+                    <td style={{ padding: "10px 16px" }}>
+                      <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: c.bg, border: `1px solid ${c.line}` }}>⇄ Trasferimento</span>
+                    </td>
+                    <td style={{ padding: "10px 16px", textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: c.inkSoft }}>€{Number(t.importo).toFixed(2)}</td>
+                  </tr>
+                ) : (
               <tr key={t.id} onClick={() => apriDettaglio(t)} style={{ borderBottom: `1px solid ${c.line}`, cursor: "pointer" }}>
                 <td style={{ padding: "10px 16px", color: c.inkSoft, fontFamily: "'IBM Plex Mono', monospace" }}>
                   {new Date(t.data).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}
@@ -305,10 +363,30 @@ export default function Transazioni({ theme = "light" }) {
                   {t.importo < 0 ? "-" : "+"}€{Math.abs(t.importo).toFixed(2)}
                 </td>
               </tr>
-            ))}
+                )
+              )}
           </tbody>
         </table>
       </div>
+
+      <ZonaEliminaAnno c={c} onEliminato={caricaTutto} />
+
+      {trasfAperto && (
+        <ModaleTrasferimento
+          c={c}
+          conti={conti}
+          trasferimento={trasfAperto}
+          onChiudi={() => setTrasfAperto(null)}
+          onAggiornato={(nuovo) => {
+            setTrasferimenti(trasferimenti.map((t) => (t.id === nuovo.id ? nuovo : t)));
+            setTrasfAperto(null);
+          }}
+          onEliminato={(id) => {
+            setTrasferimenti(trasferimenti.filter((t) => t.id !== id));
+            setTrasfAperto(null);
+          }}
+        />
+      )}
 
       {/* Dettaglio / modifica / elimina */}
       {apertaId && formModifica && (
@@ -418,6 +496,312 @@ function Campo({ label, errore, children }) {
       <label style={{ fontSize: 11, color: "#8890" }}>{label}</label>
       {children}
       {errore && <div style={{ fontSize: 11, color: "#A6403A", marginTop: 3 }}>{errore}</div>}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------
+   TRASFERIMENTI tra conti
+   Spostano soldi da un conto all'altro: non contano nel budget e
+   non cambiano il totale, cambiano solo il saldo di ogni conto.
+----------------------------------------------------------------*/
+const OGGI_LOCALE = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+function CampiTrasferimento({ c, conti, valori, setValori, errori }) {
+  const nome = (id) => conti.find((cn) => cn.id === id)?.nome || "…";
+  const importo = Number(valori.importo) || 0;
+  return (
+    <>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
+        <Campo label="Data" errore={errori.data}>
+          <input type="date" value={valori.data} onChange={(e) => setValori({ ...valori, data: e.target.value })} style={inputStyle(c, errori.data)} />
+        </Campo>
+        <Campo label="Da conto" errore={errori.da_conto_id}>
+          <select value={valori.da_conto_id} onChange={(e) => setValori({ ...valori, da_conto_id: e.target.value })} style={inputStyle(c, errori.da_conto_id)}>
+            {conti.map((cn) => (
+              <option key={cn.id} value={cn.id}>
+                {cn.nome}
+              </option>
+            ))}
+          </select>
+        </Campo>
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            aria-label="Scambia i due conti"
+            onClick={() => setValori({ ...valori, da_conto_id: valori.a_conto_id, a_conto_id: valori.da_conto_id })}
+            style={{ border: `1px solid ${c.line}`, background: c.surfaceRaised, borderRadius: 8, height: 38, padding: "0 14px", fontSize: 16 }}
+          >
+            ⇄
+          </button>
+        </div>
+        <Campo label="A conto" errore={errori.a_conto_id}>
+          <select value={valori.a_conto_id} onChange={(e) => setValori({ ...valori, a_conto_id: e.target.value })} style={inputStyle(c, errori.a_conto_id)}>
+            {conti.map((cn) => (
+              <option key={cn.id} value={cn.id}>
+                {cn.nome}
+              </option>
+            ))}
+          </select>
+        </Campo>
+        <Campo label="Importo (€)" errore={errori.importo}>
+          <input type="number" step="0.01" value={valori.importo} onChange={(e) => setValori({ ...valori, importo: e.target.value })} style={inputStyle(c, errori.importo)} placeholder="0.00" />
+        </Campo>
+        <Campo label="Nota (facoltativa)">
+          <input value={valori.nota} onChange={(e) => setValori({ ...valori, nota: e.target.value })} style={inputStyle(c, false)} placeholder="es. Avanzo del mese" />
+        </Campo>
+      </div>
+      <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 10, background: `${c.gold}14`, borderRadius: 8, padding: "8px 10px" }}>
+        {valori.da_conto_id && valori.da_conto_id === valori.a_conto_id
+          ? "Scegli due conti diversi."
+          : `⇄ ${importo > 0 ? `€${importo.toFixed(2)}` : "L'importo"} esce da ${nome(valori.da_conto_id)} ed entra su ${nome(valori.a_conto_id)}. Non conta nel budget del mese e non cambia il totale: cambia solo quanto c'è su ogni conto.`}
+      </div>
+    </>
+  );
+}
+
+function FormTrasferimento({ c, conti, onCreato }) {
+  const vuoto = () => ({ data: OGGI_LOCALE(), da_conto_id: conti[0]?.id || "", a_conto_id: conti[1]?.id || conti[0]?.id || "", importo: "", nota: "" });
+  const [valori, setValori] = useState(vuoto);
+  const [errori, setErrori] = useState({});
+  const [inCorso, setInCorso] = useState(false);
+
+  if (conti.length < 2) {
+    return <div style={{ fontSize: 13, color: c.inkSoft }}>Per un trasferimento servono almeno due conti. Aggiungine uno qui sotto o in Impostazioni.</div>;
+  }
+
+  async function salva() {
+    const e = validaTrasferimento(valori);
+    setErrori(e);
+    if (Object.keys(e).length > 0) return;
+    setInCorso(true);
+    try {
+      const nuovo = await creaTrasferimento(valori);
+      onCreato(nuovo);
+      setValori({ ...vuoto(), da_conto_id: valori.da_conto_id, a_conto_id: valori.a_conto_id });
+      setErrori({});
+    } catch (err) {
+      setErrori({ generico: err.message || "Non sono riuscito a salvare il trasferimento." });
+    } finally {
+      setInCorso(false);
+    }
+  }
+
+  return (
+    <div>
+      <CampiTrasferimento c={c} conti={conti} valori={valori} setValori={setValori} errori={errori} />
+      {errori.generico && <div style={{ fontSize: 12, color: "#A6403A", marginTop: 8 }}>{errori.generico}</div>}
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+        <button type="button" onClick={salva} disabled={inCorso} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "9px 16px", fontSize: 13, fontWeight: 500, opacity: inCorso ? 0.6 : 1 }}>
+          {inCorso ? "…" : "Registra trasferimento"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ModaleTrasferimento({ c, conti, trasferimento, onChiudi, onAggiornato, onEliminato }) {
+  const [valori, setValori] = useState({
+    data: trasferimento.data,
+    da_conto_id: trasferimento.da_conto_id,
+    a_conto_id: trasferimento.a_conto_id,
+    importo: String(trasferimento.importo),
+    nota: trasferimento.nota || "",
+  });
+  const [errori, setErrori] = useState({});
+  const [conferma, setConferma] = useState(false);
+
+  async function salva() {
+    const e = validaTrasferimento(valori);
+    setErrori(e);
+    if (Object.keys(e).length > 0) return;
+    try {
+      onAggiornato(await aggiornaTrasferimento(trasferimento.id, valori));
+    } catch (err) {
+      setErrori({ generico: err.message || "Non sono riuscito a salvare le modifiche." });
+    }
+  }
+
+  async function elimina() {
+    try {
+      await eliminaTrasferimento(trasferimento.id);
+      onEliminato(trasferimento.id);
+    } catch (err) {
+      setErrori({ generico: err.message || "Non sono riuscito a eliminare il trasferimento." });
+    }
+  }
+
+  return (
+    <div onClick={onChiudi} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.35)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50, padding: 16 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: c.surfaceRaised, border: `1px solid ${c.line}`, borderRadius: 16, width: "min(560px, 100%)", maxHeight: "85vh", overflowY: "auto", padding: 20 }}>
+        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 16, marginBottom: 14 }}>Modifica trasferimento</div>
+        <CampiTrasferimento c={c} conti={conti} valori={valori} setValori={setValori} errori={errori} />
+        {errori.generico && <div style={{ fontSize: 12, color: "#A6403A", marginTop: 10 }}>{errori.generico}</div>}
+        {!conferma ? (
+          <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
+            <button onClick={salva} style={{ flex: 1, background: c.gold, color: c.surface, borderRadius: 8, padding: "9px 0", fontSize: 13, fontWeight: 500 }}>
+              Salva modifiche
+            </button>
+            <button onClick={() => setConferma(true)} style={{ border: "1px solid #A6403A", color: "#A6403A", borderRadius: 8, padding: "9px 14px", fontSize: 13, background: "transparent" }}>
+              Elimina
+            </button>
+          </div>
+        ) : (
+          <div style={{ background: "#A6403A15", border: "1px solid #A6403A", borderRadius: 10, padding: 12, marginTop: 18 }}>
+            <div style={{ fontSize: 12, marginBottom: 10 }}>Eliminare questo trasferimento? Non si può annullare.</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => setConferma(false)} style={{ flex: 1, borderRadius: 8, padding: "8px 0", fontSize: 12, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
+                Annulla
+              </button>
+              <button onClick={elimina} style={{ flex: 1, borderRadius: 8, padding: "8px 0", fontSize: 12, background: "#A6403A", color: "#fff", fontWeight: 500 }}>
+                Sì, elimina
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------
+   ELIMINA LE TRANSAZIONI DI UN ANNO
+   Conferma con due clic. Di default sposta i versamenti agli
+   obiettivi nel loro "già accumulato", così non si perdono.
+----------------------------------------------------------------*/
+function ZonaEliminaAnno({ c, onEliminato }) {
+  const annoCorrente = new Date().getFullYear();
+  const anni = [annoCorrente, annoCorrente - 1, annoCorrente - 2];
+  const [aperto, setAperto] = useState(false);
+  const [anno, setAnno] = useState(annoCorrente);
+  const [info, setInfo] = useState(null);
+  const [errore, setErrore] = useState(null);
+  const [sposta, setSposta] = useState(true);
+  const [passo, setPasso] = useState(0);
+  const [inCorso, setInCorso] = useState(false);
+  const [fatto, setFatto] = useState(null);
+
+  useEffect(() => {
+    if (!aperto) return;
+    let attivo = true;
+    setInfo(null);
+    setPasso(0);
+    setErrore(null);
+    riepilogoAnno(anno)
+      .then((r) => attivo && setInfo(r))
+      .catch((err) => attivo && setErrore(err.message || "Non riesco a contare le transazioni."));
+    return () => {
+      attivo = false;
+    };
+  }, [aperto, anno]);
+
+  async function elimina() {
+    if (passo === 0) {
+      setPasso(1);
+      return;
+    }
+    setInCorso(true);
+    try {
+      const r = await eliminaAnno(anno, sposta && info?.versamenti > 0);
+      setFatto(`Eliminate ${r.transazioni} transazioni e ${r.trasferimenti} trasferimenti del ${anno}.`);
+      setAperto(false);
+      onEliminato();
+    } catch (err) {
+      setErrore(err.message || "Non sono riuscito a eliminare. Hai eseguito il passo 8 su Supabase?");
+    } finally {
+      setInCorso(false);
+    }
+  }
+
+  const totale = info ? info.transazioni + info.trasferimenti : 0;
+  const rosso = "#A6403A";
+
+  return (
+    <div style={{ border: `1px solid ${rosso}`, borderRadius: 16, padding: "16px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+      <div style={{ maxWidth: "60ch" }}>
+        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, color: rosso }}>Elimina le transazioni di un anno</div>
+        <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 4 }}>Per ripartire da zero con un anno registrato male. Restano conti, categorie, obiettivi e Patrimonio. Non si può annullare.</div>
+        {fatto && <div style={{ fontSize: 12, color: MACRO.Risparmio.light, marginTop: 6 }}>{fatto} Ricordati di aggiornare il saldo iniziale dei conti in Impostazioni.</div>}
+      </div>
+      <button onClick={() => { setAperto(true); setFatto(null); }} style={{ border: `1px solid ${rosso}`, color: rosso, borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, background: "transparent" }}>
+        Elimina un anno…
+      </button>
+
+      {aperto && (
+        <div onClick={() => !inCorso && setAperto(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16 }}>
+          <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} style={{ background: c.surfaceRaised, border: `1px solid ${c.line}`, borderRadius: 16, width: "min(460px, 100%)", maxHeight: "90vh", overflowY: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ fontFamily: "'Fraunces', serif", fontSize: 18 }}>Eliminare tutte le transazioni di un anno?</div>
+            <Campo label="Anno">
+              <select value={anno} onChange={(e) => setAnno(Number(e.target.value))} style={inputStyle(c, false)}>
+                {anni.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </Campo>
+
+            <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 10, padding: "10px 12px", fontSize: 13, display: "grid", gap: 6 }}>
+              {!info && !errore && <span style={{ color: c.inkSoft }}>Conto le transazioni…</span>}
+              {info && (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Transazioni del {anno}</span>
+                    <b>{info.transazioni}</b>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Trasferimenti del {anno}</span>
+                    <b>{info.trasferimenti}</b>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Di cui versamenti agli obiettivi</span>
+                    <b>
+                      {info.versamenti} · €{info.totaleVersamenti.toFixed(2)}
+                    </b>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {info?.versamenti > 0 && (
+              <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 13, lineHeight: 1.5, cursor: "pointer" }}>
+                <input type="checkbox" checked={sposta} onChange={(e) => setSposta(e.target.checked)} style={{ width: 18, height: 18, marginTop: 2, accentColor: c.gold }} />
+                <span>
+                  Sposta i €{info.totaleVersamenti.toFixed(2)} versati agli obiettivi nel loro "già accumulato", così gli obiettivi non perdono soldi (consigliato).
+                </span>
+              </label>
+            )}
+
+            {passo === 1 && <div style={{ fontSize: 13, color: rosso, background: "#A6403A15", borderRadius: 8, padding: "8px 10px" }}>Sei sicuro? Le transazioni eliminate non si possono recuperare.</div>}
+            {errore && <div style={{ fontSize: 12, color: rosso }}>{errore}</div>}
+
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button onClick={() => setAperto(false)} disabled={inCorso} style={{ borderRadius: 8, padding: "9px 14px", fontSize: 13, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
+                Annulla
+              </button>
+              <button
+                onClick={elimina}
+                disabled={!info || totale === 0 || inCorso}
+                style={{
+                  borderRadius: 8,
+                  padding: "9px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: `1px solid ${rosso}`,
+                  background: passo === 1 ? rosso : "transparent",
+                  color: passo === 1 ? "#fff" : rosso,
+                  opacity: !info || totale === 0 || inCorso ? 0.5 : 1,
+                }}
+              >
+                {inCorso ? "Elimino…" : !info ? "…" : totale === 0 ? "Niente da eliminare" : passo === 0 ? `Elimina ${totale} movimenti` : "Sì, elimina definitivamente"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
