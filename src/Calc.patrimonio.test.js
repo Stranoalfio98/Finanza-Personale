@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { totaleObiettivi, validaObiettivo, accumulatoObiettivo, progressoObiettivo, statoVisibileObiettivo, collegaVersamentiAObiettivi, validaBuono, patrimonioNetto, TIPI_PATRIMONIO, progressoVoce } from "./calc.js";
+import { conPatrimonio, totaleObiettivi, validaObiettivo, accumulatoObiettivo, progressoObiettivo, statoVisibileObiettivo, collegaVersamentiAObiettivi, validaBuono, patrimonioNetto, TIPI_PATRIMONIO, progressoVoce } from "./calc.js";
 
 // Test aggiunti dopo il bug degli obiettivi: i versamenti arrivano dalle
 // transazioni come uscite (importo negativo), e la barra risultava piena
@@ -171,5 +171,40 @@ describe("gli obiettivi contano nel patrimonio totale", () => {
   it("senza obiettivi si comporta come prima", () => {
     expect(patrimonioNetto(1000, [{ importo: 500 }])).toBe(1500);
     expect(totaleObiettivi()).toBe(0);
+  });
+});
+
+describe("obiettivi che seguono il patrimonio totale", () => {
+  const versamenti = { id: "v", target: 60000, stato: "Attivo", iniziale: 0, storico: [{ importo: -600 }] };
+  const tappa = { id: "p", target: 50000, stato: "Attivo", misura: "patrimonio", iniziale: 0, storico: [] };
+
+  it("conPatrimonio dà agli obiettivi patrimonio il valore di oggi", () => {
+    const [v, p] = conPatrimonio([versamenti, tappa], 22100);
+    expect(accumulatoObiettivo(p)).toBe(22100);
+    expect(accumulatoObiettivo(v)).toBe(600);
+  });
+
+  it("il progresso è patrimonio / target", () => {
+    const [, p] = conPatrimonio([versamenti, tappa], 22100);
+    expect(progressoObiettivo(p)).toBeCloseTo(44.2);
+  });
+
+  it("gli obiettivi patrimonio non si sommano al patrimonio (niente conteggio doppio)", () => {
+    expect(totaleObiettivi(conPatrimonio([versamenti, tappa], 22100))).toBe(600);
+    expect(patrimonioNetto(21500, [], [versamenti, tappa])).toBe(22100);
+  });
+
+  it("si archivia da solo quando il patrimonio raggiunge il target", () => {
+    const [p] = conPatrimonio([{ ...tappa, target: 20000 }], 22100);
+    expect(statoVisibileObiettivo(p)).toBe("Archiviato");
+  });
+
+  it("senza conPatrimonio un obiettivo patrimonio vale zero", () => {
+    expect(accumulatoObiettivo(tappa)).toBe(0);
+  });
+
+  it("validaObiettivo accetta solo le due misure", () => {
+    expect(validaObiettivo({ nome: "X", target: "100", misura: "patrimonio" })).toEqual({});
+    expect(validaObiettivo({ nome: "X", target: "100", misura: "boh" }).misura).toBeDefined();
   });
 });
