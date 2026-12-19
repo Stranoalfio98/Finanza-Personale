@@ -59,7 +59,7 @@ export default function Transazioni({ theme = "light" }) {
       setConti(c1);
       setTrasferimenti(tr1);
       setCategorie(c2);
-      setObiettivi(o1.filter((o) => o.stato !== "Archiviato"));
+      setObiettivi(o1.filter((o) => o.stato !== "Archiviato" && o.misura !== "patrimonio"));
       setTransazioni(t1);
       setForm((f) => ({ ...f, conto_id: f.conto_id || c1[0]?.id || "", categoria_id: f.categoria_id || c2[0]?.id || "" }));
     } catch (err) {
