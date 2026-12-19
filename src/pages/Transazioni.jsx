@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { PALETTE, MACRO, inputStyle } from "../theme.js";
-import { validaTransazione, validaTrasferimento, MESI_CICLO } from "../calc.js";
+import { PALETTE, MACRO, inputStyle, COLORI_VALUTAZIONE } from "../theme.js";
+import { validaTransazione, validaTrasferimento, MESI_CICLO, valutazioneDaSalvare, VALUTAZIONI } from "../calc.js";
+import SceltaValutazione from "../components/SceltaValutazione.jsx";
 import {
   listaConti,
   creaConto,
@@ -18,7 +19,7 @@ import {
 
 const OGGI = () => new Date().toISOString().slice(0, 10);
 
-const FORM_VUOTO = { data: OGGI(), conto_id: "", categoria_id: "", descrizione: "", importo: "", ricorrente: false, frequenza: "Mensile", obiettivo_id: "" };
+const FORM_VUOTO = { data: OGGI(), conto_id: "", categoria_id: "", descrizione: "", importo: "", ricorrente: false, frequenza: "Mensile", obiettivo_id: "", valutazione: "" };
 
 export default function Transazioni({ theme = "light" }) {
   const c = PALETTE[theme];
@@ -95,7 +96,7 @@ export default function Transazioni({ theme = "light" }) {
       const importoAssoluto = Math.abs(Number(form.importo));
       const importoFirmato = categoria?.tipo === "Incasso" ? importoAssoluto : -importoAssoluto;
 
-      const nuova = await creaTransazione({ ...form, importo: importoFirmato });
+      const nuova = await creaTransazione({ ...form, importo: importoFirmato, valutazione: valutazioneDaSalvare(form.valutazione, categoria?.macrocategoria) });
       setTransazioni([nuova, ...transazioni]);
       setForm({ ...FORM_VUOTO, data: OGGI(), conto_id: form.conto_id, categoria_id: form.categoria_id });
       setErroriForm({});
@@ -118,6 +119,7 @@ export default function Transazioni({ theme = "light" }) {
       frequenza: t.frequenza || "Mensile",
       stato_abbonamento: t.stato_abbonamento,
       obiettivo_id: t.obiettivo_id || "",
+      valutazione: t.valutazione || "",
     });
     setErroriModifica({});
     setConfermaElimina(false);
@@ -139,7 +141,7 @@ export default function Transazioni({ theme = "light" }) {
       const importoAssoluto = Math.abs(Number(formModifica.importo));
       const importoFirmato = categoria?.tipo === "Incasso" ? importoAssoluto : -importoAssoluto;
 
-      const aggiornata = await aggiornaTransazione(apertaId, { ...formModifica, importo: importoFirmato });
+      const aggiornata = await aggiornaTransazione(apertaId, { ...formModifica, importo: importoFirmato, valutazione: valutazioneDaSalvare(formModifica.valutazione, categoria?.macrocategoria) });
       setTransazioni(transazioni.map((t) => (t.id === apertaId ? aggiornata : t)));
       setApertaId(null);
     } catch (err) {
@@ -256,6 +258,10 @@ export default function Transazioni({ theme = "light" }) {
               </div>
             </div>
 
+            {macroDiCategoria(form.categoria_id) === "Desiderio" && (
+              <BloccoValutazione c={c} theme={theme} valore={form.valutazione} onChange={(v) => setForm({ ...form, valutazione: v })} />
+            )}
+
             <div style={{ borderTop: `1px solid ${c.line}`, marginTop: 16, paddingTop: 14, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
                 <input type="checkbox" checked={form.ricorrente} onChange={(e) => setForm({ ...form, ricorrente: e.target.checked })} />
@@ -356,6 +362,13 @@ export default function Transazioni({ theme = "light" }) {
                   <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: c.bg, border: `1px solid ${c.line}` }}>
                     {MACRO[t.categorie?.macrocategoria]?.emoji} {t.categorie?.sottocategoria}
                   </span>
+                  {t.valutazione && COLORI_VALUTAZIONE[t.valutazione] && (
+                    <span
+                      title={VALUTAZIONI.find((v) => v.chiave === t.valutazione)?.nome}
+                      aria-label={`Spesa ${VALUTAZIONI.find((v) => v.chiave === t.valutazione)?.nome.toLowerCase()}`}
+                      style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: COLORI_VALUTAZIONE[t.valutazione][theme], marginLeft: 8, verticalAlign: 1 }}
+                    />
+                  )}
                 </td>
                 <td style={{ padding: "10px 16px", textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: t.importo < 0 ? c.ink : MACRO.Risparmio[theme] }}>
                   {t.importo < 0 ? "-" : "+"}€{Math.abs(t.importo).toFixed(2)}
@@ -422,6 +435,10 @@ export default function Transazioni({ theme = "light" }) {
                 </select>
               </Campo>
 
+              {macroDiCategoria(formModifica.categoria_id) === "Desiderio" && (
+                <BloccoValutazione c={c} theme={theme} valore={formModifica.valutazione} onChange={(v) => setFormModifica({ ...formModifica, valutazione: v })} />
+              )}
+
               {/* Abbonamento: si può spuntare (o togliere) anche dopo, se ci si è
                   dimenticati di farlo quando si è inserita la transazione. */}
               <div style={{ borderTop: `1px solid ${c.line}`, paddingTop: 10, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
@@ -482,6 +499,18 @@ export default function Transazioni({ theme = "light" }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function BloccoValutazione({ c, theme, valore, onChange }) {
+  return (
+    <div style={{ marginTop: 14, display: "grid", gap: 8 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "baseline" }}>
+        <span style={{ fontSize: 12, color: c.inkSoft, fontWeight: 500 }}>Com'è stata questa spesa?</span>
+        <span style={{ fontSize: 11, color: c.inkSoft }}>facoltativo · puoi deciderlo dopo, in Budget mensile</span>
+      </div>
+      <SceltaValutazione valore={valore} onChange={onChange} theme={theme} />
     </div>
   );
 }
