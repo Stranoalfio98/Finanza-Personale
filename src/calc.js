@@ -693,3 +693,140 @@ export function csvMovimenti(transazioni = [], trasferimenti = [], conti = []) {
   const intestazione = ["Data", "Tipo", "Conto", "Verso conto", "Descrizione", "Categoria", "Macrocategoria", "Importo"];
   return [intestazione, ...righe.map((r) => r.celle)].map((r) => r.map(cellaCsv).join(";")).join("\r\n");
 }
+
+/* ------------------------------------------------------------------
+   VALUTAZIONE DELLE SPESE NEI DESIDERI
+   Ogni uscita della macrocategoria Desiderio può avere un giudizio
+   facoltativo (colonna transazioni.valutazione). Serve a distinguere
+   i desideri voluti (un viaggio) da quelli presi d'impulso o
+   rimpianti, invece di guardare solo il totale dei Desideri.
+------------------------------------------------------------------ */
+
+export const VALUTAZIONI = [
+  { chiave: "programmata", nome: "Programmata", descrizione: "L'avevo messa in conto" },
+  { chiave: "ponderata", nome: "Ponderata", descrizione: "Non prevista, ma ci ho pensato" },
+  { chiave: "impulsiva", nome: "Impulsiva", descrizione: "Presa sul momento" },
+  { chiave: "rimpianta", nome: "Rimpianta", descrizione: "Superflua, non la rifarei" },
+];
+const CHIAVI_VALUTAZIONE = VALUTAZIONI.map((v) => v.chiave);
+
+/** True se la transazione è un'uscita dei Desideri (le uniche che si valutano). */
+export function eSpesaDesiderio(t) {
+  const macro = t.categorie?.macrocategoria ?? t.macrocategoria;
+  return macro === "Desiderio" && Number(t.importo) < 0;
+}
+
+/** La valutazione da salvare: null se la categoria non è un Desiderio o il valore non è valido. */
+export function valutazioneDaSalvare(valutazione, macrocategoria) {
+  if (macrocategoria !== "Desiderio") return null;
+  return CHIAVI_VALUTAZIONE.includes(valutazione) ? valutazione : null;
+}
+
+/** Le spese dei Desideri di un periodo: `{ anno }` per un anno intero, `{ mese: "YYYY-MM" }` per un mese. */
+export function speseDesiderioPeriodo(transazioni, { anno, mese } = {}) {
+  return transazioni.filter((t) => {
+    if (!eSpesaDesiderio(t)) return false;
+    if (mese) return meseChiave(t.data) === mese;
+    if (anno) return t.data.slice(0, 4) === String(anno);
+    return true;
+  });
+}
+
+function vuotoValutazioni() {
+  return { programmata: 0, ponderata: 0, impulsiva: 0, rimpianta: 0, daValutare: 0 };
+}
+
+/**
+ * Riepilogo di come si è speso nei Desideri in un periodo.
+ * - per: euro per giudizio (più "daValutare" per le spese senza giudizio)
+ * - malSpeso: impulsive + rimpiante
+ * - percentualeMalSpeso: sul totale delle spese GIÀ valutate (quelle da
+ *   valutare non contano come "buone", altrimenti la percentuale scende)
+ * - categorie: dove si spende di più d'impulso o con rimpianto
+ */
+export function riepilogoValutazioni(transazioni, periodo = {}) {
+  const spese = speseDesiderioPeriodo(transazioni, periodo);
+  const per = vuotoValutazioni();
+  const perCategoria = new Map();
+  for (const t of spese) {
+    const importo = Math.abs(Number(t.importo) || 0);
+    const k = CHIAVI_VALUTAZIONE.includes(t.valutazione) ? t.valutazione : "daValutare";
+    per[k] += importo;
+    const nome = t.categorie?.sottocategoria || "Senza categoria";
+    if (!perCategoria.has(nome)) perCategoria.set(nome, { nome, ...vuotoValutazioni() });
+    perCategoria.get(nome)[k] += importo;
+  }
+  const arrotonda = (v) => Math.round(v * 100) / 100;
+  Object.keys(per).forEach((k) => (per[k] = arrotonda(per[k])));
+  const totale = arrotonda(Object.values(per).reduce((s, v) => s + v, 0));
+  const valutato = arrotonda(totale - per.daValutare);
+  const malSpeso = arrotonda(per.impulsiva + per.rimpianta);
+  const categorie = [...perCategoria.values()]
+    .map((cat) => {
+      const tot = CHIAVI_VALUTAZIONE.reduce((s, k) => s + cat[k], 0) + cat.daValutare;
+      return { ...cat, totale: arrotonda(tot), malSpeso: arrotonda(cat.impulsiva + cat.rimpianta) };
+    })
+    .filter((cat) => cat.malSpeso > 0)
+    .sort((a, b) => b.malSpeso - a.malSpeso);
+  return {
+    per,
+    totale,
+    valutato,
+    malSpeso,
+    percentualeMalSpeso: valutato > 0 ? Math.round((malSpeso / valutato) * 100) : 0,
+    numero: spese.length,
+    numeroValutate: spese.filter((t) => CHIAVI_VALUTAZIONE.includes(t.valutazione)).length,
+    categorie,
+  };
+}
+
+/** Per ogni mese dell'anno: euro dei Desideri divisi per giudizio. */
+export function valutazioniPerMese(transazioni, anno) {
+  return chiaviAnno(anno).map((chiave) => ({ chiave, mese: etichettaMese(chiave), ...riepilogoValutazioni(transazioni, { mese: chiave }).per }));
+}
+
+/* ------------------------------------------------------------------
+   ENTRATE E USCITE PER ANNO SOLARE
+------------------------------------------------------------------ */
+
+/** Le 12 chiavi "YYYY-MM" di un anno, da gennaio a dicembre. */
+export function chiaviAnno(anno) {
+  return Array.from({ length: 12 }, (_, i) => `${anno}-${String(i + 1).padStart(2, "0")}`);
+}
+
+/** Gli anni con almeno una transazione, più l'anno in corso, dal più recente. */
+export function anniDisponibili(transazioni, oggi = new Date()) {
+  const anni = new Set([oggi.getFullYear()]);
+  for (const t of transazioni) {
+    const a = Number(String(t.data).slice(0, 4));
+    if (a) anni.add(a);
+  }
+  return [...anni].sort((a, b) => b - a);
+}
+
+/**
+ * Entrate e uscite dei 12 mesi di un anno. I mesi futuri hanno
+ * `futuro: true` e il "messo da parte" a null, così la linea del
+ * grafico si ferma al mese in corso invece di scendere a zero.
+ * `totali` somma solo i mesi passati e quello in corso.
+ */
+export function serieAnno(transazioni, anno, oggi = new Date()) {
+  const chiaveOggi = `${oggi.getFullYear()}-${String(oggi.getMonth() + 1).padStart(2, "0")}`;
+  const mesi = serieEntrateUscite(transazioni, chiaviAnno(anno)).map((r) => {
+    const futuro = r.chiave > chiaveOggi;
+    return { ...r, futuro, netto: futuro ? null : r.netto };
+  });
+  const passati = mesi.filter((r) => !r.futuro);
+  const entrate = passati.reduce((s, r) => s + r.entrate, 0);
+  const uscite = passati.reduce((s, r) => s + r.uscite, 0);
+  return {
+    mesi,
+    totali: {
+      entrate,
+      uscite,
+      netto: entrate - uscite,
+      tassoRisparmio: entrate > 0 ? Math.round(((entrate - uscite) / entrate) * 100) : null,
+      mesiConDati: passati.filter((r) => r.entrate > 0 || r.uscite > 0).length,
+    },
+  };
+}
