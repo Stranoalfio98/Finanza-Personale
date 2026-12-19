@@ -215,6 +215,9 @@ export function totaleAbbonamentiAttivi(gruppi) {
  * stringhe.
  */
 export function accumulatoObiettivo(obiettivo) {
+  // Obiettivo che misura il patrimonio totale: vale quanto il patrimonio
+  // di oggi (messo in `patrimonio_attuale` da conPatrimonio).
+  if (obiettivo.misura === "patrimonio") return Math.max(0, Number(obiettivo.patrimonio_attuale) || 0);
   // `iniziale` = quanto avevi già accumulato prima di registrarlo in
   // Bilancio (es. versamenti dei mesi passati): si somma ai versamenti.
   const iniziale = Math.max(0, Number(obiettivo.iniziale) || 0);
@@ -275,10 +278,24 @@ export function patrimonioNetto(saldoConti, buoni, obiettivi = []) {
   return Number(saldoConti) + totBuoni + totaleObiettivi(obiettivi);
 }
 
-/** Somma di quanto accumulato in tutti gli obiettivi (anche archiviati). */
+/**
+ * Somma di quanto accumulato negli obiettivi (anche archiviati) che si
+ * riempiono con i versamenti. Quelli che misurano il patrimonio totale
+ * NON si sommano: sono solo traguardi, i loro soldi sono già contati.
+ */
 export function totaleObiettivi(obiettivi = []) {
-  return obiettivi.reduce((s, o) => s + accumulatoObiettivo(o), 0);
+  return obiettivi.filter((o) => o.misura !== "patrimonio").reduce((s, o) => s + accumulatoObiettivo(o), 0);
 }
+
+/** Dà agli obiettivi "patrimonio totale" il valore del patrimonio di oggi. */
+export function conPatrimonio(obiettivi = [], patrimonio = 0) {
+  return obiettivi.map((o) => (o.misura === "patrimonio" ? { ...o, patrimonio_attuale: patrimonio } : o));
+}
+
+export const MISURE_OBIETTIVO = {
+  versamenti: "Con i versamenti collegati",
+  patrimonio: "Il patrimonio totale",
+};
 
 /**
  * Collega ogni obiettivo ai suoi versamenti (le transazioni che hanno
@@ -304,6 +321,9 @@ export function validaObiettivo(form) {
   const target = Number(form.target);
   if (!form.target || Number.isNaN(target) || target <= 0) {
     errori.target = "Inserisci un target maggiore di zero";
+  }
+  if (form.misura && !(form.misura in MISURE_OBIETTIVO)) {
+    errori.misura = "Scegli come si misura l'obiettivo";
   }
   // già accumulato: facoltativo, ma non negativo
   if (form.iniziale !== undefined && form.iniziale !== null && form.iniziale !== "") {
