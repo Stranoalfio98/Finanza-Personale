@@ -18,6 +18,7 @@ import {
   progressoObiettivo,
   progressoVoce,
   totaleObiettivi,
+  conPatrimonio,
   saldiConti,
   totaleConti,
   disponibileSpendibile,
@@ -148,7 +149,7 @@ export default function Dashboard({ theme = "light" }) {
   const totAbb = totaleAbbonamentiAttivi(gruppiAbb);
 
   const traguardi = [
-    ...obiettiviCollegati
+    ...conPatrimonio(obiettiviCollegati, patrimonio)
       .filter((o) => statoVisibileObiettivo(o) !== "Archiviato")
       .map((o) => ({ id: o.id, nome: o.nome, accumulato: accumulatoObiettivo(o), target: Number(o.target), pct: progressoObiettivo(o), pausa: o.stato === "In pausa" })),
     ...voci
@@ -282,8 +283,8 @@ export default function Dashboard({ theme = "light" }) {
                 <h3>
                   Obiettivi <small>{euro(inObiettivi)}</small>
                 </h3>
-                {obiettiviCollegati.length === 0 && <div className="db-row db-small">Nessun obiettivo.</div>}
-                {obiettiviCollegati.map((o) => (
+                {obiettiviCollegati.filter((o) => o.misura !== "patrimonio").length === 0 && <div className="db-row db-small">Nessun obiettivo a versamenti.</div>}
+                {obiettiviCollegati.filter((o) => o.misura !== "patrimonio").map((o) => (
                   <div key={o.id} className="db-row">
                     <span>{o.nome}</span>
                     <span className="num">{euro(accumulatoObiettivo(o))}</span>
