@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ComposedChart, AreaChart, Area, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, LabelList } from "recharts";
-import { PALETTE, MACRO } from "../theme.js";
+import { PALETTE, MACRO, COLORI_VALUTAZIONE } from "../theme.js";
 import {
   aggregaTransazioniPerMese,
   raggruppaAbbonamenti,
@@ -25,6 +25,11 @@ import {
   totaleConti,
   disponibileSpendibile,
   movimentiConto,
+  serieAnno,
+  anniDisponibili,
+  riepilogoValutazioni,
+  valutazioniPerMese,
+  VALUTAZIONI,
 } from "../calc.js";
 import { coloreConto } from "../theme.js";
 import { listaTransazioniDashboard, getImpostazioni, listaTransazioniRicorrenti, listaObiettivi, listaVersamentiObiettivi, listaBuoni, listaConti, listaTrasferimenti } from "../lib/api.js";
@@ -65,7 +70,9 @@ export default function Dashboard({ theme = "light" }) {
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState(null);
   const [dati, setDati] = useState(null);
-  const [mesiGrafico, setMesiGrafico] = useState(6);
+  const [vistaGrafico, setVistaGrafico] = useState("anno"); // "anno" | "12"
+  const [annoGrafico, setAnnoGrafico] = useState(new Date().getFullYear());
+  const [periodoVal, setPeriodoVal] = useState("mese"); // "mese" | "anno"
   const [mostraConti, setMostraConti] = useState(false);
   const [contoAperto, setContoAperto] = useState(null);
 
@@ -133,9 +140,24 @@ export default function Dashboard({ theme = "light" }) {
   const chiavi12 = chiaviUltimiMesi(12, oggi);
   const serie12 = serieEntrateUscite(transazioni, chiavi12);
   const meseCorrente = serie12[serie12.length - 1];
-  const serieGrafico = serie12.slice(-mesiGrafico).map((r) => ({ ...r, corto: r.mese.slice(0, 3) }));
+  // Grafico entrate e uscite: un anno solare (gennaio–dicembre, si può
+  // tornare agli anni passati) oppure gli ultimi 12 mesi.
+  const anni = anniDisponibili(transazioni, oggi);
+  const annoMin = anni[anni.length - 1];
+  const datiAnno = serieAnno(transazioni, annoGrafico, oggi);
+  const serieGrafico = (vistaGrafico === "anno" ? datiAnno.mesi : serie12.map((r) => ({ ...r, futuro: false }))).map((r) => ({
+    ...r,
+    corto: vistaGrafico === "anno" ? r.mese.slice(0, 3) : `${r.mese.slice(0, 3)}${r.chiave.endsWith("-01") ? ` ’${r.chiave.slice(2, 4)}` : ""}`,
+  }));
+  const conDati = serieGrafico.filter((r) => !r.futuro);
+  const totGrafico = {
+    entrate: conDati.reduce((a, r) => a + r.entrate, 0),
+    uscite: conDati.reduce((a, r) => a + r.uscite, 0),
+  };
+  totGrafico.netto = totGrafico.entrate - totGrafico.uscite;
+  const ultimoConDati = serieGrafico.reduce((u, r, i) => (r.futuro ? u : i), 0);
   // tacche "tonde" sull'asse verticale (ogni 500 € o 1.000 €)
-  const valoriAsse = serieGrafico.flatMap((r) => [r.entrate, r.uscite, r.netto]);
+  const valoriAsse = serieGrafico.flatMap((r) => [r.entrate, r.uscite, r.netto]).filter((v) => v != null);
   const maxAsse = Math.max(0, ...valoriAsse), minAsse = Math.min(0, ...valoriAsse);
   const passo = maxAsse - minAsse > 4000 ? 1000 : 500;
   const tacche = [];
@@ -163,6 +185,12 @@ export default function Dashboard({ theme = "light" }) {
   ];
 
   const ultime = transazioni.slice(0, 5);
+
+  // Valutazione delle spese nei Desideri (mese in corso o anno in corso)
+  const annoOggi = oggi.getFullYear();
+  const val = riepilogoValutazioni(transazioni, periodoVal === "mese" ? { mese: chiaveOggi } : { anno: annoOggi });
+  const valMesi = valutazioniPerMese(transazioni, annoOggi);
+  const colVal = Object.fromEntries(VALUTAZIONI.map((v) => [v.chiave, COLORI_VALUTAZIONE[v.chiave][theme]]));
 
   const vars = {
     "--bg": c.bg,
@@ -477,16 +505,151 @@ export default function Dashboard({ theme = "light" }) {
           )}
         </section>
 
+        {/* COME HAI SPESO NEI DESIDERI */}
+        <section className="db-card db-val">
+          <div className="db-h">
+            <div>
+              <h2>Come hai speso nei Desideri</h2>
+              <div className="db-small">Non quanto, ma come: quanto era voluto e quanto d'impulso o rimpianto.</div>
+            </div>
+            <div className="db-seg" role="group" aria-label="Periodo">
+              {[
+                ["mese", nomeMese],
+                ["anno", String(annoOggi)],
+              ].map(([k, l]) => (
+                <button key={k} type="button" aria-pressed={periodoVal === k} onClick={() => setPeriodoVal(k)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+          {val.numero === 0 ? (
+            <div className="db-small">Nessuna spesa nei Desideri {periodoVal === "mese" ? `a ${nomeMeseMin}` : `nel ${annoOggi}`}.</div>
+          ) : (
+            <>
+              <div className="db-val-hero">
+                <div>
+                  {val.valutato > 0 ? (
+                    <>
+                      <div className="db-val-big">{euro(val.malSpeso)}</div>
+                      <div className="db-val-lead">
+                        spesi d'impulso o per cose rimpiante {periodoVal === "mese" ? `a ${nomeMeseMin}` : `nel ${annoOggi}`}: il <b>{val.percentualeMalSpeso}%</b> dei desideri valutati ({euro(val.totale)} in tutto
+                        {val.per.daValutare > 0 ? `, di cui ${euro(val.per.daValutare)} ancora da valutare` : ""}).
+                      </div>
+                    </>
+                  ) : (
+                    <div className="db-val-lead">
+                      Hai {val.numero} {val.numero === 1 ? "spesa" : "spese"} nei Desideri ({euro(val.totale)}) ancora senza giudizio. Valutale in <b>Budget mensile</b>, o quando le inserisci in Transazioni.
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="db-val-stack" aria-hidden="true">
+                    {VALUTAZIONI.map((v) => (val.per[v.chiave] > 0 ? <span key={v.chiave} style={{ width: `${(val.per[v.chiave] / val.totale) * 100}%`, background: colVal[v.chiave] }} /> : null))}
+                    {val.per.daValutare > 0 && <span style={{ width: `${(val.per.daValutare / val.totale) * 100}%`, background: "var(--line)" }} />}
+                  </div>
+                  <div className="db-val-leg">
+                    {VALUTAZIONI.map((v) => (
+                      <div key={v.chiave}>
+                        <span className="k">
+                          <i style={{ background: colVal[v.chiave] }} />
+                          {v.nome} · {percento(val.per[v.chiave], val.totale)}%
+                        </span>
+                        <span className="v">{euro(val.per[v.chiave])}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="db-val-cols">
+                <div>
+                  <h3 className="db-val-sub">Mese per mese · {annoOggi}</h3>
+                  <BarreValutazioni mesi={valMesi} colori={colVal} chiaveOggi={chiaveOggi} />
+                </div>
+                <div>
+                  <h3 className="db-val-sub">Dove succede di più</h3>
+                  {val.categorie.length === 0 ? (
+                    <div className="db-small">{val.valutato > 0 ? "Nessuna spesa impulsiva o rimpianta: ottimo." : "Ancora niente da mostrare."}</div>
+                  ) : (
+                    val.categorie.slice(0, 4).map((cat) => {
+                      const max = Math.max(...val.categorie.slice(0, 4).map((x) => x.totale));
+                      return (
+                        <div key={cat.nome} className="db-catrow">
+                          <span className="name">{cat.nome}</span>
+                          <span className="amt">
+                            {euro(cat.malSpeso, 0)}
+                            <span className="pct">d'impulso o rimpianti</span>
+                          </span>
+                          <div className="bar" style={{ width: `${(cat.totale / max) * 100}%`, display: "flex" }}>
+                            {[...VALUTAZIONI.map((v) => [cat[v.chiave], colVal[v.chiave]]), [cat.daValutare, "var(--line)"]].map(([v, colr], i) =>
+                              v > 0 ? <span key={i} style={{ width: `${(v / cat.totale) * 100}%`, background: colr, borderRadius: 0 }} /> : null
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+              {val.categorie.length > 0 && (
+                <div className="db-val-tip">
+                  Un viaggio e un acquisto d'impulso sono entrambi Desideri, ma valgono in modo diverso. Il punto debole {periodoVal === "mese" ? "del mese" : "dell'anno"} è <b>{val.categorie[0].nome}</b>: {euro(val.categorie[0].malSpeso, 0)} spesi senza pensarci o rimpianti. Non serve rinunciare ai desideri, solo a quelli che non rifaresti.
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
         {/* ENTRATE E USCITE */}
         <section className="db-card db-trend">
           <div className="db-h">
             <h2>Entrate e uscite</h2>
-            <div className="db-seg" role="group" aria-label="Periodo">
-              {[6, 12].map((n) => (
-                <button key={n} type="button" aria-pressed={mesiGrafico === n} onClick={() => setMesiGrafico(n)}>
-                  {n} mesi
-                </button>
-              ))}
+            <div className="db-trend-ctl">
+              {vistaGrafico === "anno" && (
+                <div className="db-year" role="group" aria-label="Anno">
+                  <button type="button" aria-label="Anno precedente" disabled={annoGrafico <= annoMin} onClick={() => setAnnoGrafico(annoGrafico - 1)}>
+                    ‹
+                  </button>
+                  <span aria-live="polite">{annoGrafico}</span>
+                  <button type="button" aria-label="Anno successivo" disabled={annoGrafico >= annoOggi} onClick={() => setAnnoGrafico(annoGrafico + 1)}>
+                    ›
+                  </button>
+                </div>
+              )}
+              <div className="db-seg" role="group" aria-label="Periodo">
+                {[
+                  ["anno", "Anno"],
+                  ["12", "Ultimi 12 mesi"],
+                ].map(([k, l]) => (
+                  <button key={k} type="button" aria-pressed={vistaGrafico === k} onClick={() => setVistaGrafico(k)}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="db-tot">
+            {[
+              ["Entrate", totGrafico.entrate, "var(--ent)"],
+              ["Uscite", totGrafico.uscite, "var(--des)"],
+            ].map(([n, v, colr]) => (
+              <div key={n}>
+                <span className="k">
+                  <i style={{ background: colr }} />
+                  {n} {vistaGrafico === "anno" ? (annoGrafico === annoOggi ? `${annoGrafico} finora` : annoGrafico) : "in 12 mesi"}
+                </span>
+                <span className="v">{euro(v, 0)}</span>
+              </div>
+            ))}
+            <div>
+              <span className="k">
+                <i style={{ background: "var(--gold)" }} />
+                Messo da parte
+              </span>
+              <span className="v" style={{ color: totGrafico.netto < 0 ? "var(--des)" : undefined }}>
+                {conSegno(totGrafico.netto, 0)}
+                {totGrafico.entrate > 0 && <small> · {percento(totGrafico.netto, totGrafico.entrate)}% delle entrate</small>}
+              </span>
             </div>
           </div>
           <div className="db-legend">
@@ -521,8 +684,8 @@ export default function Dashboard({ theme = "light" }) {
                 <Tooltip cursor={{ fill: `${c.gold}1F` }} content={<TooltipMese />} />
                 <Bar dataKey="entrate" fill={col.ent} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
                 <Bar dataKey="uscite" fill={col.des} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
-                <Line dataKey="netto" stroke={c.gold} strokeWidth={2} dot={{ r: 4, fill: c.gold, stroke: c.surfaceRaised, strokeWidth: 2 }} activeDot={{ r: 5 }} isAnimationActive={false}>
-                  <LabelList dataKey="netto" content={<EtichettaUltimo ultimo={serieGrafico.length - 1} oro={c.gold} testo={c.surfaceRaised} />} />
+                <Line dataKey="netto" connectNulls={false} stroke={c.gold} strokeWidth={2} dot={{ r: 4, fill: c.gold, stroke: c.surfaceRaised, strokeWidth: 2 }} activeDot={{ r: 5 }} isAnimationActive={false}>
+                  <LabelList dataKey="netto" content={<EtichettaUltimo ultimo={ultimoConDati} oro={c.gold} testo={c.surfaceRaised} />} />
                 </Line>
               </ComposedChart>
             </ResponsiveContainer>
@@ -537,6 +700,7 @@ export default function Dashboard({ theme = "light" }) {
                       {r.corto}
                     </th>
                   ))}
+                  <th className="tot">Totale</th>
                 </tr>
                 <tr>
                   <td>
@@ -544,10 +708,11 @@ export default function Dashboard({ theme = "light" }) {
                     Entrate
                   </td>
                   {serieGrafico.map((r) => (
-                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
-                      {euro(r.entrate, 0)}
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : r.futuro ? "fut" : ""}>
+                      {r.futuro ? "—" : euro(r.entrate, 0)}
                     </td>
                   ))}
+                  <td className="tot">{euro(totGrafico.entrate, 0)}</td>
                 </tr>
                 <tr>
                   <td>
@@ -555,10 +720,11 @@ export default function Dashboard({ theme = "light" }) {
                     Uscite
                   </td>
                   {serieGrafico.map((r) => (
-                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
-                      {euro(r.uscite, 0)}
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : r.futuro ? "fut" : ""}>
+                      {r.futuro ? "—" : euro(r.uscite, 0)}
                     </td>
                   ))}
+                  <td className="tot">{euro(totGrafico.uscite, 0)}</td>
                 </tr>
                 <tr>
                   <td>
@@ -566,10 +732,13 @@ export default function Dashboard({ theme = "light" }) {
                     Messo da parte
                   </td>
                   {serieGrafico.map((r) => (
-                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
-                      <span className={r.netto >= 0 ? "pos" : "neg"}>{conSegno(r.netto, 0)}</span>
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : r.futuro ? "fut" : ""}>
+                      {r.futuro ? "—" : <span className={r.netto >= 0 ? "pos" : "neg"}>{conSegno(r.netto, 0)}</span>}
                     </td>
                   ))}
+                  <td className="tot">
+                    <span className={totGrafico.netto >= 0 ? "pos" : "neg"}>{conSegno(totGrafico.netto, 0)}</span>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -643,6 +812,29 @@ export default function Dashboard({ theme = "light" }) {
 ----------------------------------------------------------------*/
 function media(valori) {
   return valori.length ? valori.reduce((s, v) => s + v, 0) / valori.length : 0;
+}
+
+// Barre impilate per mese: i giudizi sulle spese dei Desideri.
+function BarreValutazioni({ mesi, colori, chiaveOggi }) {
+  const tot = (m) => VALUTAZIONI.reduce((s, v) => s + m[v.chiave], 0) + m.daValutare;
+  const max = Math.max(1, ...mesi.map(tot));
+  return (
+    <div>
+      <div className="db-vbars">
+        {mesi.map((m) => (
+          <div key={m.chiave} className={`col${m.chiave === chiaveOggi ? " cur" : ""}`} title={`${m.mese}: ${euro(tot(m), 0)}`}>
+            {m.daValutare > 0 && <span style={{ height: `${(m.daValutare / max) * 100}%`, background: "var(--line)" }} />}
+            {[...VALUTAZIONI].reverse().map((v) => (m[v.chiave] > 0 ? <span key={v.chiave} style={{ height: `${(m[v.chiave] / max) * 100}%`, background: colori[v.chiave] }} /> : null))}
+          </div>
+        ))}
+      </div>
+      <div className="db-vbars-l">
+        {mesi.map((m) => (
+          <span key={m.chiave}>{m.mese.slice(0, 3)}</span>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function MiniBarre({ valori, colore, etichette }) {
@@ -946,7 +1138,7 @@ const CSS = `
 .db-kpis { grid-column: span 12; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .db-budget { grid-column: span 7; }
 .db-goal { grid-column: span 5; }
-.db-cat, .db-trend { grid-column: span 12; }
+.db-cat, .db-trend, .db-val { grid-column: span 12; }
 .db-sub, .db-last { grid-column: span 6; }
 @media (max-width: 980px) {
   .db-hero, .db-kpis, .db-budget, .db-goal { grid-column: span 12; }
@@ -1026,6 +1218,42 @@ const CSS = `
 .db-legend i.line { height: 2px; width: 14px; border-radius: 1px; }
 
 .db-vals-wrap { overflow-x: auto; min-width: 0; width: 100%; }
+.db-vtab .fut { color: var(--ink-mute); }
+.db-vtab .tot { font-weight: 600; border-left: 1px solid var(--line-soft); padding-left: 10px; }
+.db-trend-ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.db-year { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.db-year button { width: 32px; min-height: 30px; font-size: 16px; color: var(--ink-soft); }
+.db-year button:hover:not(:disabled) { background: var(--gold-soft); color: var(--ink); }
+.db-year button:disabled { opacity: .35; cursor: default; }
+.db-year span { min-width: 50px; text-align: center; font-weight: 600; font-size: 13px; }
+.db-tot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 20px; }
+@media (max-width: 640px) { .db-tot { grid-template-columns: repeat(2, minmax(0, 1fr)); } .db-tot > div:last-child { grid-column: 1 / -1; } }
+.db-tot > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.db-tot .k { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); }
+.db-tot .k i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.db-tot .v { font-size: 20px; font-weight: 600; }
+.db-tot .v small { font-size: 12.5px; font-weight: 400; color: var(--ink-soft); }
+.db-val-hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; align-items: center; }
+@media (max-width: 760px) { .db-val-hero { grid-template-columns: minmax(0, 1fr); } }
+.db-val-big { font-size: clamp(28px, 6vw, 40px); font-weight: 600; letter-spacing: -.02em; line-height: 1.05; color: var(--des); }
+.db-val-lead { font-size: 14px; color: var(--ink-soft); margin-top: 4px; line-height: 1.5; }
+.db-val-lead b { color: var(--ink); }
+.db-val-stack { display: flex; height: 16px; border-radius: 8px; overflow: hidden; gap: 2px; background: var(--line-soft); }
+.db-val-stack span { display: block; height: 100%; }
+.db-val-leg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; margin-top: 12px; }
+.db-val-leg > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.db-val-leg .k { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); }
+.db-val-leg .k i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.db-val-leg .v { font-size: 16px; font-weight: 600; }
+.db-val-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+@media (max-width: 760px) { .db-val-cols { grid-template-columns: minmax(0, 1fr); } }
+.db-val-sub { font-family: 'Fraunces', serif; font-weight: 500; font-size: 15px; margin: 0 0 10px; }
+.db-vbars { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; align-items: end; height: 120px; }
+.db-vbars .col { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 1px; border-radius: 3px 3px 0 0; overflow: hidden; }
+.db-vbars .col span { display: block; flex: none; }
+.db-vbars-l { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; font-size: 11px; color: var(--ink-mute); text-align: center; margin-top: 4px; }
+.db-val-tip { font-size: 13px; color: var(--ink-soft); line-height: 1.5; background: var(--gold-soft); border-radius: 12px; padding: 12px 14px; }
+.db-val-tip b { color: var(--ink); }
 .db-vtab { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 520px; }
 .db-vtab th, .db-vtab td { padding: 7px 6px; text-align: right; white-space: nowrap; }
 .db-vtab th { font-weight: 500; color: var(--ink-soft); font-size: 11.5px; letter-spacing: .03em; text-transform: uppercase; }
