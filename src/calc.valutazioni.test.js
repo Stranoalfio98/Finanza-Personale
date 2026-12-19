@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { VALUTAZIONI, eSpesaDesiderio, valutazioneDaSalvare, riepilogoValutazioni, valutazioniPerMese, chiaviAnno, anniDisponibili, serieAnno } from "./calc.js";
+import { valutazioniPerChiavi, VALUTAZIONI, eSpesaDesiderio, valutazioneDaSalvare, riepilogoValutazioni, valutazioniPerMese, chiaviAnno, anniDisponibili, serieAnno } from "./calc.js";
 
 const des = (data, importo, valutazione, sottocategoria = "🍕 Ristoranti & Bar") => ({ data, importo, valutazione, categorie: { macrocategoria: "Desiderio", sottocategoria } });
 const TX = [
@@ -79,5 +79,17 @@ describe("entrate e uscite per anno", () => {
     expect(s.mesi.every((r) => !r.futuro)).toBe(true);
     expect(s.totali.entrate).toBe(1320);
     expect(s.totali.mesiConDati).toBe(2);
+  });
+});
+
+describe("valutazioni su un elenco di mesi (ultimi 12 mesi)", () => {
+  it("riepilogo e mesi su chiavi a cavallo di due anni", () => {
+    const chiavi = ["2025-05", "2026-11", "2026-12"];
+    const r = riepilogoValutazioni(TX, { chiavi });
+    expect(r.per.daValutare).toBe(39.99); // 24,99 di dicembre + 15 del 2025
+    expect(r.malSpeso).toBe(118.9);
+    const mesi = valutazioniPerChiavi(TX, chiavi);
+    expect(mesi.map((m) => m.chiave)).toEqual(chiavi);
+    expect(mesi[0].daValutare).toBe(15);
   });
 });
