@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { PALETTE, MACRO } from "../theme.js";
-import { tabellaBudgetMensile, aggregaTransazioniPerMese, splitValido } from "../calc.js";
-import { listaTransazioniPerBudget, getImpostazioni } from "../lib/api.js";
+import { PALETTE, MACRO, COLORI_VALUTAZIONE } from "../theme.js";
+import { tabellaBudgetMensile, aggregaTransazioniPerMese, splitValido, speseDesiderioPeriodo, riepilogoValutazioni, meseChiave, etichettaMese, VALUTAZIONI } from "../calc.js";
+import { listaTransazioniPerBudget, getImpostazioni, aggiornaValutazione } from "../lib/api.js";
+import SceltaValutazione from "../components/SceltaValutazione.jsx";
 
 export default function BudgetMensile({ theme = "light" }) {
   const c = PALETTE[theme];
@@ -10,6 +11,7 @@ export default function BudgetMensile({ theme = "light" }) {
   const [errore, setErrore] = useState(null);
   const [righe, setRighe] = useState([]);
   const [ratio, setRatio] = useState(null);
+  const [transazioni, setTransazioni] = useState([]);
 
   useEffect(() => {
     carica();
@@ -28,6 +30,7 @@ export default function BudgetMensile({ theme = "light" }) {
       const mesi = aggregaTransazioniPerMese(transazioni);
       setRighe(tabellaBudgetMensile(mesi, ratioCorrente));
       setRatio(ratioCorrente);
+      setTransazioni(transazioni);
     } catch (err) {
       setErrore(err.message || "Non sono riuscito a caricare il budget mensile.");
     } finally {
@@ -68,6 +71,8 @@ export default function BudgetMensile({ theme = "light" }) {
         </div>
       )}
 
+      <RevisioneDesideri theme={theme} transazioni={transazioni} setTransazioni={setTransazioni} />
+
       {righe.length === 0 ? (
         <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 16, padding: 24, textAlign: "center", color: c.inkSoft, fontSize: 13 }}>
           Non ci sono ancora transazioni da raggruppare per mese. Aggiungine qualcuna nella pagina Transazioni.
@@ -107,3 +112,140 @@ export default function BudgetMensile({ theme = "light" }) {
     </div>
   );
 }
+
+/* ---------------------------------------------------------------
+   Revisione dei desideri del mese: dare (o cambiare) il giudizio
+   alle spese dei Desideri, con un po' di distanza dall'acquisto.
+----------------------------------------------------------------*/
+function RevisioneDesideri({ theme, transazioni, setTransazioni }) {
+  const c = PALETTE[theme];
+  const oggi = new Date();
+  const chiaveOggi = `${oggi.getFullYear()}-${String(oggi.getMonth() + 1).padStart(2, "0")}`;
+  const mesiConDesideri = [...new Set(speseDesiderioPeriodo(transazioni).map((t) => meseChiave(t.data)))].sort().reverse();
+  const [mese, setMese] = useState(null);
+  const [soloDaValutare, setSoloDaValutare] = useState(false);
+  const [inCorso, setInCorso] = useState(null);
+  const [errore, setErrore] = useState(null);
+
+  const meseScelto = mese && mesiConDesideri.includes(mese) ? mese : mesiConDesideri.includes(chiaveOggi) ? chiaveOggi : mesiConDesideri[0];
+  if (!meseScelto) return null;
+
+  const spese = speseDesiderioPeriodo(transazioni, { mese: meseScelto }).sort((a, b) => b.data.localeCompare(a.data) || String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  const r = riepilogoValutazioni(transazioni, { mese: meseScelto });
+  const visibili = soloDaValutare ? spese.filter((t) => !t.valutazione) : spese;
+  const nomeMese = etichettaMese(meseScelto).split(" ")[0].toLowerCase();
+
+  async function cambia(t, valutazione) {
+    const prima = t.valutazione || null;
+    setErrore(null);
+    setInCorso(t.id);
+    setTransazioni((lista) => lista.map((x) => (x.id === t.id ? { ...x, valutazione: valutazione || null } : x)));
+    try {
+      await aggiornaValutazione(t.id, valutazione);
+    } catch (err) {
+      setTransazioni((lista) => lista.map((x) => (x.id === t.id ? { ...x, valutazione: prima } : x)));
+      setErrore(err.message || "Non sono riuscito a salvare il giudizio.");
+    } finally {
+      setInCorso(null);
+    }
+  }
+
+  const vars = { "--bm-surface": c.surface, "--bm-raised": c.surfaceRaised, "--bm-line": c.line, "--bm-ink": c.ink, "--bm-soft": c.inkSoft, "--bm-gold": c.gold, "--bm-des": MACRO.Desiderio[theme] };
+  const euro = (v) => `€${Number(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" })}`;
+
+  return (
+    <section className="bm-rev" style={vars}>
+      <style>{CSS_BM}</style>
+      <div className="bm-head">
+        <div>
+          <h2>Rivedi i desideri di {nomeMese}</h2>
+          <p>Con un po' di distanza è più facile capire cosa rifaresti. Tocca un giudizio per darlo o cambiarlo, toccalo di nuovo per toglierlo.</p>
+        </div>
+        <label className="bm-f">
+          Mese
+          <select value={meseScelto} onChange={(e) => setMese(e.target.value)}>
+            {mesiConDesideri.map((k) => (
+              <option key={k} value={k}>
+                {etichettaMese(k)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="bm-sum">
+        <div className="bm-prog">
+          <span>
+            <b>{r.numeroValutate}</b> di {r.numero} valutate
+          </span>
+          <span className="bar">
+            <span style={{ width: `${r.numero ? (r.numeroValutate / r.numero) * 100 : 0}%` }} />
+          </span>
+        </div>
+        <div className="bm-stack" aria-hidden="true">
+          {VALUTAZIONI.map((v) => (r.per[v.chiave] > 0 ? <span key={v.chiave} style={{ width: `${(r.per[v.chiave] / r.totale) * 100}%`, background: COLORI_VALUTAZIONE[v.chiave][theme] }} /> : null))}
+          {r.per.daValutare > 0 && <span style={{ width: `${(r.per.daValutare / r.totale) * 100}%`, background: c.line }} />}
+        </div>
+        <span className="bm-mal">
+          Impulsive o rimpiante: <b>{euro(r.malSpeso)}</b>
+          {r.valutato > 0 ? ` · ${r.percentualeMalSpeso}% dei desideri valutati` : ""}
+        </span>
+        {r.numeroValutate < r.numero && (
+          <label className="bm-only">
+            <input type="checkbox" checked={soloDaValutare} onChange={(e) => setSoloDaValutare(e.target.checked)} />
+            Solo da valutare
+          </label>
+        )}
+      </div>
+
+      {errore && <div className="bm-err" role="alert">{errore}</div>}
+
+      <div className="bm-list">
+        {visibili.length === 0 && <div className="bm-empty">Hai valutato tutti i desideri di {nomeMese}.</div>}
+        {visibili.map((t) => (
+          <div key={t.id} className="bm-item">
+            <div>
+              <div className="t">
+                {t.descrizione}
+                {!t.valutazione && <span className="todo"> · da valutare</span>}
+              </div>
+              <div className="s">
+                {new Date(t.data).toLocaleDateString("it-IT", { day: "numeric", month: "short" })} · {t.categorie?.sottocategoria}
+              </div>
+            </div>
+            <span className="a">−{euro(Math.abs(Number(t.importo)))}</span>
+            <div className="ch">
+              <SceltaValutazione variante="chip" theme={theme} valore={t.valutazione || ""} disabilitato={inCorso === t.id} onChange={(v) => cambia(t, v)} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+const CSS_BM = `
+.bm-rev { background: var(--bm-surface); border: 1px solid var(--bm-line); border-radius: 16px; padding: 20px; display: grid; gap: 14px; color: var(--bm-ink); min-width: 0; }
+.bm-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.bm-head h2 { font-family: 'Fraunces', serif; font-weight: 500; font-size: 19px; margin: 0; }
+.bm-head p { margin: 4px 0 0; font-size: 13px; color: var(--bm-soft); max-width: 62ch; line-height: 1.5; }
+.bm-f { display: grid; gap: 4px; font-size: 12px; color: var(--bm-soft); font-weight: 500; }
+.bm-f select { min-height: 40px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--bm-line); background: var(--bm-raised); color: var(--bm-ink); font-size: 14px; }
+.bm-sum { display: flex; align-items: center; gap: 10px 20px; flex-wrap: wrap; font-size: 13px; color: var(--bm-soft); }
+.bm-prog { display: flex; align-items: center; gap: 10px; }
+.bm-prog .bar { width: 120px; height: 6px; border-radius: 3px; background: var(--bm-line); overflow: hidden; }
+.bm-prog .bar span { display: block; height: 100%; background: var(--bm-gold); border-radius: 3px; }
+.bm-prog b, .bm-mal b { color: var(--bm-ink); font-weight: 600; }
+.bm-stack { display: flex; flex: 1 1 140px; max-width: 260px; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px; background: var(--bm-line); }
+.bm-stack span { display: block; height: 100%; }
+.bm-only { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.bm-err { font-size: 13px; color: var(--bm-des); }
+.bm-list { display: grid; }
+.bm-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--bm-line); }
+.bm-item .t { font-weight: 500; font-size: 14px; }
+.bm-item .todo { font-size: 12px; font-weight: 600; color: var(--bm-gold); }
+.bm-item .s { font-size: 12.5px; color: var(--bm-soft); }
+.bm-item .a { font-weight: 600; white-space: nowrap; font-family: 'IBM Plex Mono', monospace; font-size: 13px; }
+.bm-item .ch { grid-column: 1 / -1; }
+.bm-empty { padding: 14px 0; font-size: 13px; color: var(--bm-soft); border-top: 1px solid var(--bm-line); }
+`;
