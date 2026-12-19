@@ -353,7 +353,13 @@ export async function creaObiettivo(input) {
   const { data: sessione } = await supabase.auth.getUser();
   const { data, error } = await supabase
     .from("obiettivi")
-    .insert({ user_id: sessione.user.id, nome: input.nome.trim(), target: Number(input.target), iniziale: Number(input.iniziale) || 0 })
+    .insert({
+      user_id: sessione.user.id,
+      nome: input.nome.trim(),
+      target: Number(input.target),
+      misura: input.misura || "versamenti",
+      iniziale: input.misura === "patrimonio" ? 0 : Number(input.iniziale) || 0,
+    })
     .select()
     .single();
   if (error) throw error;
@@ -363,7 +369,12 @@ export async function creaObiettivo(input) {
 export async function aggiornaObiettivo(id, input) {
   const { data, error } = await supabase
     .from("obiettivi")
-    .update({ nome: input.nome.trim(), target: Number(input.target), iniziale: Number(input.iniziale) || 0 })
+    .update({
+      nome: input.nome.trim(),
+      target: Number(input.target),
+      misura: input.misura || "versamenti",
+      iniziale: input.misura === "patrimonio" ? 0 : Number(input.iniziale) || 0,
+    })
     .eq("id", id)
     .select()
     .single();
