@@ -1,50 +1,73 @@
-import React, { useEffect, useState } from "react";
-import { PALETTE, MACRO, inputStyle } from "../theme.js";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ComposedChart, AreaChart, Area, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, LabelList } from "recharts";
+import { PALETTE, MACRO } from "../theme.js";
 import {
-  patrimonioNetto,
-  totaleObiettivi,
-  conPatrimonio,
-  conSaldiConti,
-  tappePatrimonio,
-  aVersamenti,
-  MISURE_OBIETTIVO,
+  aggregaTransazioniPerMese,
+  raggruppaAbbonamenti,
+  totaleAbbonamentiAttivi,
+  mensileEquivalente,
+  etichettaMese,
+  chiaviUltimiMesi,
+  serieEntrateUscite,
+  saldoFineMese,
+  speseDelMesePerCategoria,
+  budgetDelMese,
   collegaVersamentiAObiettivi,
   accumulatoObiettivo,
   statoVisibileObiettivo,
   progressoObiettivo,
-  validaObiettivo,
-  validaBuono,
-  TIPI_PATRIMONIO,
   progressoVoce,
+  totaleObiettivi,
+  conPatrimonio,
+  conSaldiConti,
+  aVersamenti,
   saldiConti,
   totaleConti,
+  disponibileSpendibile,
+  movimentiConto,
 } from "../calc.js";
-import {
-  datiSaldi,
-  listaObiettivi,
-  creaObiettivo,
-  aggiornaObiettivo,
-  aggiornaStatoObiettivo,
-  eliminaObiettivo,
-  listaVersamentiObiettivi,
-  listaBuoni,
-  creaBuono,
-  aggiornaBuono,
-  aggiornaStatoBuono,
-  eliminaBuono,
-} from "../lib/api.js";
+import { coloreConto } from "../theme.js";
+import { listaTransazioniDashboard, getImpostazioni, listaTransazioniRicorrenti, listaObiettivi, listaVersamentiObiettivi, listaBuoni, listaConti, listaTrasferimenti } from "../lib/api.js";
 
-const ROSSO = "#A6403A";
-const euro = (v, d = 2) => `€${Number(v).toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: "always" })}`;
+/* ---------------------------------------------------------------
+   Formattazione
+----------------------------------------------------------------*/
+const euro = (v, decimali = 2) => {
+  const n = Number(v) || 0;
+  return (n < 0 ? "−" : "") + "€" + Math.abs(n).toLocaleString("it-IT", { minimumFractionDigits: decimali, maximumFractionDigits: decimali, useGrouping: "always" });
+};
+const conSegno = (v, decimali = 2) => (v >= 0 ? "+" : "") + euro(v, decimali);
+const percento = (parte, tot) => (tot > 0 ? Math.round((parte / tot) * 100) : 0);
 
-export default function Patrimonio({ theme = "light" }) {
+// Le sottocategorie iniziano con un'emoji (es. "🛒 Spesa Alimentare"):
+// la separiamo dal nome per usarla come icona.
+function separaEmoji(testo = "") {
+  const m = testo.match(/^(\p{Extended_Pictographic}️?)\s*(.*)$/u);
+  return m ? { emoji: m[1], nome: m[2] } : { emoji: "•", nome: testo };
+}
+
+// Colori in più rispetto a theme.js, solo per la Dashboard.
+const EXTRA = {
+  light: { inkMute: "#8A919C", lineSoft: "#E8E2D0", shadow: "0 1px 0 #DAD3BE, 0 12px 32px -22px rgba(28,42,58,0.4)" },
+  dark: { inkMute: "#6F7888", lineSoft: "#253040", shadow: "0 1px 0 #2C3646, 0 12px 32px -22px rgba(0,0,0,0.65)" },
+};
+
+export default function Dashboard({ theme = "light" }) {
   const c = PALETTE[theme];
+  const x = EXTRA[theme];
+  const col = {
+    ris: MACRO.Risparmio[theme],
+    bis: MACRO.Bisogno[theme],
+    des: MACRO.Desiderio[theme],
+    ent: MACRO.Entrate[theme],
+  };
 
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState(null);
-  const [saldi, setSaldi] = useState([]);
-  const [obiettivi, setObiettivi] = useState([]);
-  const [buoni, setBuoni] = useState([]);
+  const [dati, setDati] = useState(null);
+  const [mesiGrafico, setMesiGrafico] = useState(6);
+  const [mostraConti, setMostraConti] = useState(false);
+  const [contoAperto, setContoAperto] = useState(null);
 
   useEffect(() => {
     carica();
@@ -54,12 +77,19 @@ export default function Patrimonio({ theme = "light" }) {
     setCaricamento(true);
     setErrore(null);
     try {
-      const [d, o, v, b] = await Promise.all([datiSaldi(), listaObiettivi(), listaVersamentiObiettivi(), listaBuoni()]);
-      setSaldi(saldiConti(d.conti, d.transazioni, d.trasferimenti));
-      setObiettivi(collegaVersamentiAObiettivi(o, v));
-      setBuoni(b);
+      const [transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti] = await Promise.all([
+        listaTransazioniDashboard(),
+        getImpostazioni(),
+        listaTransazioniRicorrenti(),
+        listaObiettivi(),
+        listaVersamentiObiettivi(),
+        listaBuoni(),
+        listaConti(),
+        listaTrasferimenti(),
+      ]);
+      setDati({ transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti });
     } catch (err) {
-      setErrore(err.message || "Non sono riuscito a caricare il patrimonio.");
+      setErrore(err.message || "Non sono riuscito a caricare la dashboard.");
     } finally {
       setCaricamento(false);
     }
@@ -68,686 +98,1021 @@ export default function Patrimonio({ theme = "light" }) {
   if (caricamento) {
     return <div style={{ color: c.inkSoft, fontSize: 13 }}>Caricamento…</div>;
   }
+  if (errore || !dati) {
+    return (
+      <div style={{ fontSize: 13, color: col.des, background: `${col.des}15`, border: `1px solid ${col.des}40`, borderRadius: 8, padding: "10px 14px" }}>
+        {errore || "Nessun dato da mostrare."}
+      </div>
+    );
+  }
 
-  const saldo = totaleConti(saldi);
-  const netto = patrimonioNetto(saldo, buoni, obiettivi);
-  const inObiettivi = totaleObiettivi(obiettivi);
-  const inVoci = netto - saldo - inObiettivi;
-  const obiettiviCalcolati = conSaldiConti(conPatrimonio(obiettivi, netto), saldi);
+  /* ---------------- calcoli ---------------- */
+  const oggi = new Date();
+  const chiaveOggi = chiaviUltimiMesi(1, oggi)[0]; // ora locale, non UTC
+  const giorno = oggi.getDate();
+  const giorniMese = new Date(oggi.getFullYear(), oggi.getMonth() + 1, 0).getDate();
+  const nomeMese = etichettaMese(chiaveOggi).split(" ")[0];
+  const nomeMeseMin = nomeMese.toLowerCase();
+
+  const { transazioni, impostazioni, ricorrenti, obiettivi, versamenti, voci, conti, trasferimenti } = dati;
+  const ratio = {
+    Risparmio: Number(impostazioni.split_risparmio),
+    Bisogno: Number(impostazioni.split_bisogno),
+    Desiderio: Number(impostazioni.split_desiderio),
+  };
+
+  // Conti: saldo iniziale + transazioni ± trasferimenti. "Disponibile" = solo i conti spendibili.
+  const saldi = saldiConti(conti, transazioni, trasferimenti).map((cn, i) => ({ ...cn, colore: coloreConto(cn, i) }));
+  const inConti = totaleConti(saldi);
+  const disponibile = disponibileSpendibile(saldi);
+  const obiettiviCollegati = collegaVersamentiAObiettivi(obiettivi, versamenti);
+  const inObiettivi = totaleObiettivi(obiettiviCollegati);
+  const inVoci = voci.reduce((s, v) => s + (Number(v.importo) || 0), 0);
+  const patrimonio = inConti + inObiettivi + inVoci;
+
+  const chiavi12 = chiaviUltimiMesi(12, oggi);
+  const serie12 = serieEntrateUscite(transazioni, chiavi12);
+  const meseCorrente = serie12[serie12.length - 1];
+  const serieGrafico = serie12.slice(-mesiGrafico).map((r) => ({ ...r, corto: r.mese.slice(0, 3) }));
+  // tacche "tonde" sull'asse verticale (ogni 500 € o 1.000 €)
+  const valoriAsse = serieGrafico.flatMap((r) => [r.entrate, r.uscite, r.netto]);
+  const maxAsse = Math.max(0, ...valoriAsse), minAsse = Math.min(0, ...valoriAsse);
+  const passo = maxAsse - minAsse > 4000 ? 1000 : 500;
+  const tacche = [];
+  for (let v = Math.floor(minAsse / passo) * passo; v <= Math.ceil(maxAsse / passo) * passo || tacche.length < 2; v += passo) tacche.push(v);
+
+  const rigaMese = aggregaTransazioniPerMese(transazioni).find((r) => r.chiave === chiaveOggi) || null;
+  const budget = budgetDelMese(rigaMese, ratio, giorno, giorniMese);
+  const categorie = speseDelMesePerCategoria(transazioni, chiaveOggi);
+  const maxCategoria = Math.max(0, ...categorie.flatMap((g) => g.voci.map((v) => v.importo)));
+
+  const gruppiAbb = raggruppaAbbonamenti(ricorrenti);
+  const abbAttivi = gruppiAbb.filter((g) => g.stato === "Attivo");
+  const totAbb = totaleAbbonamentiAttivi(gruppiAbb);
+
+  const traguardi = [
+    ...conSaldiConti(conPatrimonio(obiettiviCollegati, patrimonio), saldi)
+      .filter((o) => statoVisibileObiettivo(o) !== "Archiviato")
+      .map((o) => ({ id: o.id, nome: o.nome, accumulato: accumulatoObiettivo(o), target: Number(o.target), pct: progressoObiettivo(o), pausa: o.stato === "In pausa" })),
+    ...voci
+      .filter((v) => progressoVoce(v))
+      .map((v) => {
+        const p = progressoVoce(v);
+        return { id: `voce-${v.id}`, nome: v.nome, accumulato: Number(v.importo), target: Number(v.target), pct: p.percentuale, pausa: false };
+      }),
+  ];
+
+  const ultime = transazioni.slice(0, 5);
+
+  const vars = {
+    "--bg": c.bg,
+    "--surface": c.surface,
+    "--raised": c.surfaceRaised,
+    "--ink": c.ink,
+    "--ink-soft": c.inkSoft,
+    "--ink-mute": x.inkMute,
+    "--line": c.line,
+    "--line-soft": x.lineSoft,
+    "--gold": c.gold,
+    "--gold-soft": `${c.gold}1F`,
+    "--ris": col.ris,
+    "--bis": col.bis,
+    "--des": col.des,
+    "--ent": col.ent,
+    "--shadow": x.shadow,
+  };
+  const colMacro = { Risparmio: "var(--ris)", Bisogno: "var(--bis)", Desiderio: "var(--des)" };
+
+  const contoScelto = saldi.find((cn) => cn.id === contoAperto);
+  if (contoScelto) {
+    return (
+      <div className="db" style={vars}>
+        <style>{CSS}</style>
+        <DettaglioConto conto={contoScelto} conti={saldi} transazioni={transazioni} trasferimenti={trasferimenti} onIndietro={() => setContoAperto(null)} />
+      </div>
+    );
+  }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-      <style>{CSS_OB}</style>
-      {errore && (
-        <div style={{ fontSize: 13, color: ROSSO, background: "#A6403A15", border: "1px solid #A6403A40", borderRadius: 8, padding: "10px 14px" }}>{errore}</div>
-      )}
+    <div className="db" style={vars}>
+      <style>{CSS}</style>
 
-      <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 16, padding: 20 }}>
-        <div style={{ fontSize: 13, color: c.inkSoft }}>Patrimonio netto totale</div>
-        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 32, marginTop: 4 }}>{euro(netto)}</div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 20px", fontSize: 12, color: c.inkSoft, marginTop: 8 }}>
-          <span>
-            Conti: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(saldo)}</strong>
-          </span>
-          <span>
-            Obiettivi a versamenti: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(inObiettivi)}</strong>
-          </span>
-          <span>
-            Libretto, buoni, obbligazioni e trading: <strong style={{ color: c.ink, fontWeight: 500 }}>{euro(inVoci)}</strong>
-          </span>
+      <div className="db-greet">
+        <div>
+          <h1>{etichettaMese(chiaveOggi)}</h1>
+          <p>
+            Giorno {giorno} di {giorniMese}
+          </p>
         </div>
       </div>
 
-      <SezioneObiettivi c={c} theme={theme} obiettivi={obiettiviCalcolati} conti={saldi} patrimonio={netto} setErrore={setErrore} ricarica={carica} />
-      <SezioneBuoni c={c} theme={theme} buoni={buoni} setBuoni={setBuoni} setErrore={setErrore} />
+      <div className="db-grid">
+        {/* PATRIMONIO E CONTI */}
+        <section className={`db-card db-patr${mostraConti ? " open" : ""}`}>
+          <div className="db-patr-top">
+            <CartaPatrimonio totale={patrimonio} />
+            <div className="db-comp-box">
+              <div className="db-comp" aria-hidden="true">
+                {patrimonio > 0 &&
+                  [
+                    [inConti, "var(--ent)"],
+                    [inObiettivi, "var(--ris)"],
+                    [inVoci, "var(--gold)"],
+                  ].map(([v, colr], i) => (v > 0 ? <span key={i} style={{ width: `${(v / patrimonio) * 100}%`, background: colr }} /> : null))}
+              </div>
+              <div className="db-comp-leg">
+                {[
+                  ["Conti", inConti, "var(--ent)"],
+                  ["Obiettivi", inObiettivi, "var(--ris)"],
+                  ["Libretto, buoni e trading", inVoci, "var(--gold)"],
+                ].map(([n, v, colr]) => (
+                  <div key={n}>
+                    <span className="k">
+                      <i style={{ background: colr }} />
+                      {n} · {percento(v, patrimonio)}%
+                    </span>
+                    <span className="v">{euro(v)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="db-spend">
+            <div>
+              <div className="db-label">Disponibile sui conti</div>
+              <div className="db-small">Il massimo che puoi spendere o mettere da parte{inConti !== disponibile ? " · esclusi i conti non spendibili" : ""}</div>
+            </div>
+            <NumeroAdattivo valore={disponibile} max={26} min={16} colore={disponibile < 0 ? col.des : c.ink} destra />
+          </div>
+
+          {meseCorrente.entrate > 0 || meseCorrente.uscite > 0 ? (
+            <div className="db-row-wrap">
+              <span className={`db-pill ${meseCorrente.netto < 0 ? "down" : "up"}`}>
+                {meseCorrente.netto < 0 ? "↓ " : "↑ "}
+                {conSegno(meseCorrente.netto)} questo mese
+              </span>
+              <span className="db-small">entrate − uscite di {nomeMeseMin}</span>
+            </div>
+          ) : null}
+
+          <button type="button" className="db-toggle" aria-expanded={mostraConti} onClick={() => setMostraConti(!mostraConti)}>
+            {mostraConti ? "Nascondi i conti" : "Vedi tutti i conti"} <span className="chev">▾</span>
+          </button>
+
+          {mostraConti && (
+            <div className="db-accts">
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div className="db-grp" style={{ "--gc": "var(--ent)" }}>
+                  <h3>
+                    Conti <small>{euro(inConti)}</small>
+                  </h3>
+                </div>
+                {saldi.length === 0 ? (
+                  <div className="db-small" style={{ marginTop: 10 }}>Nessun conto. Aggiungine uno in Impostazioni.</div>
+                ) : (
+                  <>
+                    <div className="db-acards">
+                      {saldi.map((cn) => (
+                        <CartaConto key={cn.id} conto={cn} onClick={() => setContoAperto(cn.id)} />
+                      ))}
+                    </div>
+                    <div className="db-small">Tocca una carta per vedere i movimenti del conto.</div>
+                  </>
+                )}
+              </div>
+              <div className="db-grp" style={{ "--gc": "var(--ris)" }}>
+                <h3>
+                  Obiettivi <small>{euro(inObiettivi)}</small>
+                </h3>
+                {obiettiviCollegati.filter(aVersamenti).length === 0 && <div className="db-row db-small">Nessun obiettivo a versamenti.</div>}
+                {obiettiviCollegati.filter(aVersamenti).map((o) => (
+                  <div key={o.id} className="db-row">
+                    <span>{o.nome}</span>
+                    <span className="num">{euro(accumulatoObiettivo(o))}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="db-grp" style={{ "--gc": "var(--gold)" }}>
+                <h3>
+                  Non spendibile <small>{euro(inVoci)}</small>
+                </h3>
+                {voci.length === 0 && <div className="db-row db-small">Nessuna voce in Patrimonio.</div>}
+                {voci.map((v) => (
+                  <div key={v.id} className="db-row">
+                    <span>{v.nome}</span>
+                    <span className="num">{euro(v.importo)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* KPI */}
+        <div className="db-kpis">
+          <section className="db-card db-kpi">
+            <div className="db-label">
+              <i className="db-dot" style={{ background: "var(--ent)" }} />
+              Entrate di {nomeMeseMin}
+            </div>
+            <div className="db-kpi-v">{euro(meseCorrente.entrate)}</div>
+            <div className="db-small">media ultimi 6 mesi {euro(media(serie12.slice(-7, -1).map((r) => r.entrate)), 0)}</div>
+            <MiniBarre valori={serie12.slice(-6).map((r) => r.entrate)} colore="var(--ent)" etichette={[serie12[6].mese.slice(0, 3), serie12[11].mese.slice(0, 3)]} />
+          </section>
+
+          <section className="db-card db-kpi">
+            <div className="db-label">
+              <i className="db-dot" style={{ background: "var(--des)" }} />
+              Uscite di {nomeMeseMin}
+            </div>
+            <div className="db-kpi-v">{euro(meseCorrente.uscite)}</div>
+            {meseCorrente.uscite > 0 && (
+              <div className="db-stack" aria-hidden="true">
+                {categorie.map((g) => (g.totale > 0 ? <span key={g.macro} style={{ width: `${(g.totale / meseCorrente.uscite) * 100}%`, background: colMacro[g.macro] }} /> : null))}
+              </div>
+            )}
+            <div className="db-small">{meseCorrente.entrate > 0 ? `${percento(meseCorrente.uscite, meseCorrente.entrate)}% delle entrate · mese in corso` : "mese in corso"}</div>
+            <MiniBarre valori={serie12.slice(-6).map((r) => r.uscite)} colore="var(--des)" etichette={[serie12[6].mese.slice(0, 3), serie12[11].mese.slice(0, 3)]} />
+          </section>
+
+        </div>
+
+        {/* BUDGET DEL MESE */}
+        <section className="db-card db-budget">
+          <div className="db-h">
+            <h2>Budget di {nomeMeseMin}</h2>
+            <span className="db-legend-pace">
+              <i />
+              dove dovresti essere oggi
+            </span>
+          </div>
+          {budget.entrata > 0 ? (
+            <div className="db-left-big">
+              <span className="amt" style={{ color: budget.resta < 0 ? col.des : c.ink }}>
+                {euro(budget.resta)}
+              </span>
+              <span className="txt">
+                {budget.resta >= 0
+                  ? `ti restano da spendere o risparmiare fino al ${giorniMese} ${nomeMeseMin}, circa ${euro(budget.alGiorno, 0)} al giorno`
+                  : `hai già superato le entrate di ${nomeMeseMin}`}
+              </span>
+            </div>
+          ) : (
+            <div className="db-small">Non hai ancora entrate registrate a {nomeMeseMin}: il budget si calcola appena aggiungi lo stipendio o un'altra entrata.</div>
+          )}
+          <div className="db-meters">
+            {budget.macro.map((m) => {
+              const nota =
+                budget.entrata <= 0
+                  ? ""
+                  : m.macro === "Risparmio"
+                  ? m.avanzamento < budget.ritmo
+                    ? "Sei un po' indietro sul risparmio di questo mese."
+                    : "Risparmio in linea con il mese."
+                  : m.resta < 0
+                  ? "Budget superato."
+                  : m.avanzamento > budget.ritmo
+                  ? "Stai spendendo più in fretta del previsto."
+                  : "Nei limiti per questo punto del mese.";
+              return (
+                <div key={m.macro}>
+                  <div className="db-meter-h">
+                    <span className="who">
+                      <i style={{ background: colMacro[m.macro] }} />
+                      {m.macro} <span className="perc">{m.percentuale}%</span>
+                    </span>
+                    <span className="vals">
+                      <b>{euro(m.speso)}</b> di {euro(m.budget)}
+                    </span>
+                  </div>
+                  <div className="db-track">
+                    <div className="db-fill" style={{ width: `${m.avanzamento}%`, background: colMacro[m.macro] }} />
+                    <div className="db-pace" style={{ left: `calc(${budget.ritmo}% - 1px)` }} />
+                  </div>
+                  <div className="db-meter-f">
+                    {m.resta >= 0 ? "Restano " : "Sforato di "}
+                    <b>{euro(Math.abs(m.resta))}</b>
+                    {nota ? ` · ${nota}` : ""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* OBIETTIVI */}
+        <section className="db-card db-goal">
+          <div className="db-h">
+            <h2>Obiettivi</h2>
+            <span className="db-small">da Patrimonio</span>
+          </div>
+          {traguardi.length === 0 ? (
+            <div className="db-small">Nessun obiettivo attivo. Puoi crearne uno in Patrimonio.</div>
+          ) : (
+            <div className="db-goals">
+              {traguardi.map((g) => (
+                <div key={g.id} style={{ opacity: g.pausa ? 0.6 : 1 }}>
+                  <div className="db-goal-h">
+                    <span>
+                      {g.nome}
+                      {g.pausa ? " · in pausa" : ""}
+                    </span>
+                    <span>
+                      {euro(g.accumulato, 0)} / {euro(g.target, 0)}
+                    </span>
+                  </div>
+                  <div className="db-track" style={{ height: 8 }}>
+                    <div className="db-fill" style={{ width: `${g.pct}%`, background: "var(--gold)" }} />
+                  </div>
+                  <div className="db-meter-f">
+                    {g.pct.toFixed(0)}% · mancano {euro(Math.max(0, g.target - g.accumulato), 0)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* DOVE VANNO I SOLDI */}
+        <section className="db-card db-cat">
+          <div className="db-h">
+            <h2>Dove vanno i soldi</h2>
+            <span className="db-small">
+              {nomeMeseMin} · tutte le uscite · {euro(meseCorrente.uscite)}
+            </span>
+          </div>
+          {meseCorrente.uscite === 0 ? (
+            <div className="db-small">Nessuna uscita ancora a {nomeMeseMin}.</div>
+          ) : (
+            <div className="db-macro-cols">
+              {categorie.map((g) => (
+                <div key={g.macro} className="db-mcol" style={{ "--mc": colMacro[g.macro] }}>
+                  <div className="db-mcol-h">
+                    <span className="n">
+                      <i />
+                      {g.macro}
+                    </span>
+                    <span className="t">
+                      {euro(g.totale)}
+                      <small>{percento(g.totale, meseCorrente.uscite)}%</small>
+                    </span>
+                  </div>
+                  {g.voci.length === 0 && <div className="db-small">Nessuna uscita.</div>}
+                  {g.voci.map((v) => (
+                    <div key={v.nome} className="db-catrow">
+                      <span className="name">{v.nome}</span>
+                      <span className="amt">
+                        {euro(v.importo)}
+                        <span className="pct">{percento(v.importo, meseCorrente.uscite)}%</span>
+                      </span>
+                      <div className="bar">
+                        <span style={{ width: `${maxCategoria > 0 ? (v.importo / maxCategoria) * 100 : 0}%`, background: colMacro[g.macro] }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* ENTRATE E USCITE */}
+        <section className="db-card db-trend">
+          <div className="db-h">
+            <h2>Entrate e uscite</h2>
+            <div className="db-seg" role="group" aria-label="Periodo">
+              {[6, 12].map((n) => (
+                <button key={n} type="button" aria-pressed={mesiGrafico === n} onClick={() => setMesiGrafico(n)}>
+                  {n} mesi
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="db-legend">
+            <span>
+              <i style={{ background: "var(--ent)" }} />
+              Entrate
+            </span>
+            <span>
+              <i style={{ background: "var(--des)" }} />
+              Uscite
+            </span>
+            <span>
+              <i className="line" style={{ background: "var(--gold)" }} />
+              Messo da parte (entrate − uscite)
+            </span>
+          </div>
+          <div style={{ height: 280 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={serieGrafico} margin={{ top: 18, right: 8, bottom: 0, left: 4 }} barGap={2} barCategoryGap="30%">
+                <CartesianGrid vertical={false} stroke={x.lineSoft} />
+                <XAxis dataKey="corto" tick={{ fill: c.ink, fontSize: 13, fontWeight: 500 }} axisLine={{ stroke: c.line }} tickLine={false} />
+                <YAxis
+                  domain={[tacche[0], tacche[tacche.length - 1]]}
+                  ticks={tacche}
+                  tick={{ fill: c.inkSoft, fontSize: 12.5, fontWeight: 500 }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={56}
+                  tickFormatter={(v) => (v === 0 ? "0" : `${v < 0 ? "−" : ""}€${Math.abs(v).toLocaleString("it-IT")}`)}
+                />
+                <ReferenceLine y={0} stroke={c.line} />
+                <Tooltip cursor={{ fill: `${c.gold}1F` }} content={<TooltipMese />} />
+                <Bar dataKey="entrate" fill={col.ent} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
+                <Bar dataKey="uscite" fill={col.des} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
+                <Line dataKey="netto" stroke={c.gold} strokeWidth={2} dot={{ r: 4, fill: c.gold, stroke: c.surfaceRaised, strokeWidth: 2 }} activeDot={{ r: 5 }} isAnimationActive={false}>
+                  <LabelList dataKey="netto" content={<EtichettaUltimo ultimo={serieGrafico.length - 1} oro={c.gold} testo={c.surfaceRaised} />} />
+                </Line>
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="db-vals-wrap">
+            <table className="db-vtab">
+              <tbody>
+                <tr>
+                  <th />
+                  {serieGrafico.map((r) => (
+                    <th key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
+                      {r.corto}
+                    </th>
+                  ))}
+                </tr>
+                <tr>
+                  <td>
+                    <i style={{ background: "var(--ent)" }} />
+                    Entrate
+                  </td>
+                  {serieGrafico.map((r) => (
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
+                      {euro(r.entrate, 0)}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>
+                    <i style={{ background: "var(--des)" }} />
+                    Uscite
+                  </td>
+                  {serieGrafico.map((r) => (
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
+                      {euro(r.uscite, 0)}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>
+                    <i style={{ background: "var(--gold)" }} />
+                    Messo da parte
+                  </td>
+                  {serieGrafico.map((r) => (
+                    <td key={r.chiave} className={r.chiave === chiaveOggi ? "cur" : ""}>
+                      <span className={r.netto >= 0 ? "pos" : "neg"}>{conSegno(r.netto, 0)}</span>
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* ABBONAMENTI */}
+        <section className="db-card db-flat db-sub">
+          <div className="db-h">
+            <h2>Abbonamenti</h2>
+            <span className="db-small">{abbAttivi.length} attivi</span>
+          </div>
+          <div className="db-sub-total">
+            <span className="v">{euro(totAbb)}</span>
+            <span className="db-small">al mese · {euro(totAbb * 12, 0)} l'anno</span>
+          </div>
+          {abbAttivi.length === 0 ? (
+            <div className="db-small">Nessun abbonamento attivo.</div>
+          ) : (
+            <div className="db-list">
+              {abbAttivi.slice(0, 5).map((g) => {
+                const cat = separaEmoji(g.storico[0]?.categorie?.sottocategoria || "");
+                return (
+                  <Riga
+                    key={g.chiave}
+                    icona={cat.emoji !== "•" ? cat.emoji : "🔁"}
+                    titolo={g.nome}
+                    sotto={g.frequenza === "Mensile" ? "Mensile" : `${g.frequenza} · ${euro(g.importo)}`}
+                    importo={euro(mensileEquivalente({ importo: g.importo, frequenza: g.frequenza }))}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* ULTIME TRANSAZIONI */}
+        <section className="db-card db-flat db-last">
+          <div className="db-h">
+            <h2>Ultime transazioni</h2>
+          </div>
+          {ultime.length === 0 ? (
+            <div className="db-small">Nessuna transazione ancora.</div>
+          ) : (
+            <div className="db-list">
+              {ultime.map((t) => {
+                const cat = separaEmoji(t.categorie?.sottocategoria || "");
+                const imp = Number(t.importo);
+                const data = new Date(t.data).toLocaleDateString("it-IT", { day: "numeric", month: "short" });
+                return (
+                  <Riga
+                    key={t.id}
+                    icona={cat.emoji}
+                    titolo={t.descrizione}
+                    sotto={`${data} · ${cat.nome}${t.conti?.nome ? ` · ${t.conti.nome}` : ""}`}
+                    importo={conSegno(imp)}
+                    entrata={imp > 0}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
 
 /* ---------------------------------------------------------------
-   OBIETTIVI, in due gruppi:
-   - Tappe del patrimonio: seguono il patrimonio netto totale
-   - Obiettivi di risparmio: con i versamenti collegati oppure con il
-     saldo di un conto (es. il pocket)
+   Componenti di supporto
 ----------------------------------------------------------------*/
-function SezioneObiettivi({ c, theme, obiettivi, conti, patrimonio, setErrore, ricarica }) {
-  const [aperto, setAperto] = useState(null); // obiettivo esistente, oppure { nuovo: true, misura }
-  const [showArchivio, setShowArchivio] = useState(false);
+function media(valori) {
+  return valori.length ? valori.reduce((s, v) => s + v, 0) / valori.length : 0;
+}
 
-  const { tappe, prossima, mancante } = tappePatrimonio(obiettivi, patrimonio);
-  const risparmio = obiettivi.filter((o) => o.misura !== "patrimonio");
-  const attivi = risparmio.filter((o) => statoVisibileObiettivo(o) !== "Archiviato");
-  const archiviati = risparmio.filter((o) => statoVisibileObiettivo(o) === "Archiviato");
-  const visibili = showArchivio ? archiviati : attivi;
-  const nomeConto = (id) => conti.find((cn) => cn.id === id)?.nome || "un conto";
+function MiniBarre({ valori, colore, etichette }) {
+  const max = Math.max(...valori, 0);
+  return (
+    <div>
+      <div className="db-mini">
+        {valori.map((v, i) => (
+          <span key={i} style={{ height: `${max > 0 ? Math.max(6, (v / max) * 100) : 6}%`, background: colore }} />
+        ))}
+      </div>
+      <div className="db-mini-l">
+        <span>{etichette[0].toLowerCase()}</span>
+        <span>{etichette[1].toLowerCase()}</span>
+      </div>
+    </div>
+  );
+}
 
-  // Scala "compressa" (logaritmica): così 50k e 500k stanno sulla stessa barra.
-  const massimo = Math.max(patrimonio, ...tappe.map((t) => Number(t.target)), 20000) * 1.08;
-  const lo = Math.log10(10000);
-  const hi = Math.log10(massimo);
-  const pos = (v) => Math.max(0, Math.min(100, ((Math.log10(Math.max(v, 10000)) - lo) / (hi - lo)) * 100));
-  const k = (v) => (v >= 1000 ? `€${Math.round(v / 1000).toLocaleString("it-IT")}k` : euro(v, 0));
+function Riga({ icona, titolo, sotto, importo, entrata = false }) {
+  return (
+    <div className="db-riga">
+      <div className="l">
+        <span className="ic" aria-hidden="true">
+          {icona}
+        </span>
+        <div className="t">
+          <div>{titolo}</div>
+          <div>{sotto}</div>
+        </div>
+      </div>
+      <span className={`a${entrata ? " in" : ""}`}>{importo}</span>
+    </div>
+  );
+}
+
+function TooltipMese({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const r = payload[0].payload;
+  return (
+    <div className="db-tip">
+      <b>{r.mese}</b>
+      <div className="db-tip-r">
+        <span>
+          <i style={{ background: "var(--ent)" }} />
+          Entrate
+        </span>
+        <span>{euro(r.entrate)}</span>
+      </div>
+      <div className="db-tip-r">
+        <span>
+          <i style={{ background: "var(--des)" }} />
+          Uscite
+        </span>
+        <span>{euro(r.uscite)}</span>
+      </div>
+      <div className="db-tip-r tot">
+        <span>Messo da parte</span>
+        <span>{conSegno(r.netto)}</span>
+      </div>
+    </div>
+  );
+}
+
+// Pastiglia oro col valore "messo da parte" solo sull'ultimo mese.
+function EtichettaUltimo({ x, y, value, index, ultimo, oro, testo }) {
+  if (index !== ultimo || x == null || y == null) return null;
+  const lbl = conSegno(value, 0);
+  const w = lbl.length * 7.6 + 14;
+  const left = Math.max(4, x - w - 18);
+  return (
+    <g>
+      <rect x={left} y={y - 11} width={w} height={22} rx={11} fill={oro} />
+      <text x={left + w / 2} y={y + 4} textAnchor="middle" fontSize={12.5} fontWeight={600} fill={testo} fontFamily="Inter, sans-serif">
+        {lbl}
+      </text>
+    </g>
+  );
+}
+
+/**
+ * Il saldo in grande: si rimpicciolisce da solo se non entra nella
+ * card, invece di uscirne. Euro e centesimi più piccoli.
+ */
+function NumeroAdattivo({ valore, max = 48, min = 18, colore, destra = false }) {
+  const boxRef = useRef(null);
+  const testoRef = useRef(null);
+  const [intera, decimali] = Math.abs(valore).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).split(",");
+
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const testo = testoRef.current;
+    if (!box || !testo) return;
+    function adatta() {
+      let dim = max;
+      testo.style.fontSize = `${dim}px`;
+      while (testo.scrollWidth > box.clientWidth && dim > min) {
+        dim -= 1;
+        testo.style.fontSize = `${dim}px`;
+      }
+    }
+    adatta();
+    const oss = new ResizeObserver(adatta);
+    oss.observe(box);
+    if (document.fonts) document.fonts.ready.then(adatta);
+    return () => oss.disconnect();
+  }, [valore, max, min]);
+
+  return (
+    <div ref={boxRef} style={{ width: destra ? "auto" : "100%", flex: destra ? "1 1 auto" : undefined, textAlign: destra ? "right" : "left", minWidth: 0, overflow: "hidden" }}>
+      <span ref={testoRef} className="db-big" style={{ fontSize: max, color: colore }}>
+        {valore < 0 ? "−" : ""}
+        <span className="cur">€</span>
+        {intera}
+        <span className="dec">,{decimali}</span>
+      </span>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------
+   Carte: patrimonio totale (carta di Bilancio) e una per conto.
+   Sono carte "realistiche" ma generiche: nessun logo o design di
+   banche vere, il nome del conto scritto in chiaro e il colore
+   scelto in Impostazioni.
+----------------------------------------------------------------*/
+function Contactless() {
+  return (
+    <svg className="nfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M8.5 7.5a6 6 0 0 1 0 9M12 5a9.5 9.5 0 0 1 0 14M15.5 3a13 13 0 0 1 0 18" />
+    </svg>
+  );
+}
+
+function ImportoCarta({ valore }) {
+  const [intera, decimali] = Math.abs(Number(valore) || 0)
+    .toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" })
+    .split(",");
+  return (
+    <div className="amt">
+      {valore < 0 ? "−" : ""}
+      <span className="c">€</span>
+      {intera}
+      <span className="d">,{decimali}</span>
+    </div>
+  );
+}
+
+function CartaPatrimonio({ totale }) {
+  const oggi = new Date().toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "numeric" }).replace(/\//g, ".");
+  return (
+    <div className="cc p-card" aria-label={`Patrimonio totale ${euro(totale)}`}>
+      <div className="top">
+        <div className="brandmark">
+          <span>B</span>Bilancio
+        </div>
+        <div className="kind" style={{ textAlign: "right" }}>
+          Patrimonio
+          <br />
+          totale
+        </div>
+      </div>
+      <div className="mid">
+        <div className="chip" />
+        <Contactless />
+      </div>
+      <div className="bot">
+        <div style={{ minWidth: 0 }}>
+          <div className="lbl2">Tutto quello che hai</div>
+          <ImportoCarta valore={totale} />
+        </div>
+        <div className="tiny">al {oggi}</div>
+      </div>
+    </div>
+  );
+}
+
+function sfondoCarta(colore) {
+  return `linear-gradient(135deg, ${colore} 0%, color-mix(in srgb, ${colore} 55%, #000) 100%)`;
+}
+
+const dataBreve = (d) => new Date(String(d).slice(0, 10) + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric" });
+
+function CartaConto({ conto, onClick }) {
+  const Tag = onClick ? "button" : "div";
+  const dal = conto.data_saldo_iniziale ? dataBreve(conto.data_saldo_iniziale) : null;
+  return (
+    <Tag type={onClick ? "button" : undefined} className="cc" onClick={onClick} aria-label={onClick ? `Apri ${conto.nome}` : undefined} style={{ background: sfondoCarta(conto.colore) }}>
+      <div className="top">
+        <div style={{ minWidth: 0 }}>
+          <div className="name">{conto.nome}</div>
+          <div className="kind">
+            {conto.tipo || "Conto"}
+            {conto.spendibile === false ? " · non spendibile" : ""}
+          </div>
+        </div>
+        <Contactless />
+      </div>
+      <div className="mid">
+        <div className="chip" />
+      </div>
+      <div className="bot">
+        <div style={{ minWidth: 0 }}>
+          <div className="lbl2">Saldo</div>
+          <ImportoCarta valore={conto.saldo} />
+        </div>
+        {dal && <div className="tiny">dal {dal}</div>}
+      </div>
+    </Tag>
+  );
+}
+
+function DettaglioConto({ conto, conti, transazioni, trasferimenti, onIndietro }) {
+  const { movimenti, riepilogo } = movimentiConto(conto, transazioni, trasferimenti);
+  const nomeConto = (id) => conti.find((cn) => cn.id === id)?.nome || "conto eliminato";
+  const iniziale = Number(conto.saldo_iniziale) || 0;
+  const dal = conto.data_saldo_iniziale ? dataBreve(conto.data_saldo_iniziale) : null;
 
   return (
     <>
-      <section className="ob-card" style={{ "--ob-line": c.line, "--ob-line2": theme === "dark" ? "#253040" : "#E8E2D0", "--ob-gold": c.gold, "--ob-soft": c.inkSoft, "--ob-ink": c.ink, "--ob-raised": c.surfaceRaised, "--ob-surface": c.surface }}>
-        <div className="ob-head">
-          <div>
-            <div className="ob-title">Tappe del patrimonio</div>
-            <div className="ob-sub">Seguono da sole il patrimonio netto totale: non servono transazioni.</div>
-          </div>
-          <button className="ob-btn" type="button" onClick={() => setAperto({ nuovo: true, misura: "patrimonio" })}>
-            + Nuova tappa
-          </button>
-        </div>
-
-        {tappe.length === 0 ? (
-          <div className="ob-sub" style={{ padding: "6px 0" }}>Nessuna tappa. Creane una, per esempio €50.000.</div>
-        ) : (
-          <>
-            <div className="ob-ladder" aria-hidden="true">
-              <div className="ob-rail" />
-              <div className="ob-fill" style={{ width: `${pos(patrimonio)}%` }} />
-              {tappe.map((t) => {
-                const fatto = Number(t.target) <= patrimonio;
-                return (
-                  <div key={t.id} className={`ob-stop${fatto ? " done" : t === prossima ? " next" : ""}`} style={{ left: `${pos(Number(t.target))}%` }}>
-                    <i />
-                    <span>{k(Number(t.target))}</span>
-                  </div>
-                );
-              })}
-              <div className="ob-you" style={{ left: `${pos(patrimonio)}%` }}>
-                oggi {euro(patrimonio, 0)}
+      <button type="button" className="db-back" onClick={onIndietro}>
+        ← Torna al patrimonio
+      </button>
+      <div className="db-acc-head">
+        <div className="db-card" style={{ gap: 16 }}>
+          <CartaConto conto={conto} />
+          <div className="db-facts">
+            {[
+              ["Saldo iniziale", euro(iniziale), dal ? `al ${dal}` : "non impostato"],
+              ["Entrate", euro(riepilogo.entrate), dal ? `dal ${dal}` : "in totale"],
+              ["Uscite", euro(riepilogo.uscite), dal ? `dal ${dal}` : "in totale"],
+              ["Trasferimenti", conSegno(riepilogo.trasferimentiIn - riepilogo.trasferimentiOut), `${euro(riepilogo.trasferimentiIn)} in · ${euro(riepilogo.trasferimentiOut)} out`],
+            ].map(([t, v, sub]) => (
+              <div key={t} className="db-fact">
+                <div className="db-label">{t}</div>
+                <div className="v">{v}</div>
+                <div className="db-small">{sub}</div>
               </div>
-            </div>
-
-            <div className="ob-next">
-              {prossima ? (
-                <>
-                  <div>
-                    <div className="ob-sub">Prossima tappa · {prossima.nome}</div>
-                    <b>mancano {euro(mancante, 0)}</b>
-                  </div>
-                  <div className="ob-sub">
-                    {Math.round((patrimonio / Number(prossima.target)) * 100)}% di {euro(Number(prossima.target), 0)}
-                  </div>
-                </>
-              ) : (
-                <b>Hai raggiunto tutte le tappe.</b>
-              )}
-            </div>
-
-            <div className="ob-miles">
-              {tappe.map((t) => {
-                const p = Math.min(100, (patrimonio / Number(t.target)) * 100);
-                const fatto = Number(t.target) <= patrimonio;
-                return (
-                  <button key={t.id} type="button" className="ob-mile" onClick={() => setAperto(t)}>
-                    <span className="ob-sub">{t.nome}</span>
-                    <span className="v">{euro(Number(t.target), 0)}</span>
-                    <span className="ob-bar">
-                      <span style={{ width: `${p}%`, background: fatto ? MACRO.Risparmio[theme] : c.gold }} />
-                    </span>
-                    <span className="ob-sub">{fatto ? "Raggiunta" : `${p.toFixed(0)}% · mancano ${euro(Number(t.target) - patrimonio, 0)}`}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </section>
-
-      <section className="ob-card" style={{ "--ob-line": c.line, "--ob-line2": theme === "dark" ? "#253040" : "#E8E2D0", "--ob-gold": c.gold, "--ob-soft": c.inkSoft, "--ob-ink": c.ink, "--ob-raised": c.surfaceRaised, "--ob-surface": c.surface }}>
-        <div className="ob-head">
-          <div>
-            <div className="ob-title">Obiettivi di risparmio</div>
-            <div className="ob-sub">Si riempiono con i versamenti che colleghi alle transazioni, oppure seguono il saldo di un conto.</div>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="ob-ghost" type="button" aria-pressed={showArchivio} onClick={() => setShowArchivio(!showArchivio)}>
-              Archivio ({archiviati.length})
-            </button>
-            {!showArchivio && (
-              <button className="ob-btn" type="button" onClick={() => setAperto({ nuovo: true, misura: "versamenti" })}>
-                + Nuovo obiettivo
-              </button>
-            )}
+            ))}
           </div>
         </div>
-
-        {visibili.length === 0 && <div className="ob-sub" style={{ padding: "6px 0" }}>{showArchivio ? "Nessun obiettivo archiviato." : "Nessun obiettivo attivo."}</div>}
-        <div style={{ display: "grid", gap: 10 }}>
-          {visibili.map((o) => {
-            const v = accumulatoObiettivo(o);
-            const p = progressoObiettivo(o);
-            const target = Number(o.target);
-            const segueConto = o.misura === "conto";
-            const stato = statoVisibileObiettivo(o);
-            return (
-              <button key={o.id} type="button" className="ob-goal" onClick={() => setAperto(o)} style={{ opacity: stato === "In pausa" ? 0.6 : 1 }}>
-                <div>
-                  <div className="nm">{o.nome}</div>
-                  <div className="how">
-                    <span className="ob-chip">{segueConto ? `segue ${nomeConto(o.conto_id)}` : "versamenti"}</span>
-                    {!segueConto && o.storico?.length > 0 && <span>{o.storico.length} versamenti collegati</span>}
-                    {stato === "In pausa" && <span>in pausa</span>}
-                  </div>
-                </div>
-                <span className="ob-bar" style={{ height: 8 }}>
-                  <span style={{ width: `${p}%`, background: stato === "Archiviato" ? MACRO.Risparmio[theme] : segueConto ? MACRO.Entrate[theme] : c.gold }} />
-                </span>
-                <span className="val">
-                  {euro(v, 0)} / {euro(target, 0)}
-                  <small>
-                    {p.toFixed(0)}% · {v >= target ? "raggiunto" : `mancano ${euro(target - v, 0)}`}
-                  </small>
-                </span>
-              </button>
-            );
+        <div className="db-card db-flat" style={{ alignContent: "start" }}>
+          <h2>Come si calcola</h2>
+          <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
+            Saldo iniziale ({euro(iniziale)}
+            {dal ? ` al ${dal}` : ""}) + entrate − uscite di questo conto ± trasferimenti con gli altri conti = <b style={{ color: "var(--ink)" }}>{euro(conto.saldo)}</b>. Se non
+            coincide con l'app della banca, correggi il saldo iniziale in Impostazioni → Conti oppure aggiungi il movimento che manca.
+          </p>
+          {conto.spendibile === false && (
+            <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
+              Questo conto è segnato come <b>non spendibile</b>: conta nel patrimonio totale ma non nel "Disponibile sui conti".
+            </p>
+          )}
+        </div>
+      </div>
+      <section className="db-card">
+        <div className="db-h">
+          <h2>Movimenti del conto</h2>
+          <span className="db-small">{movimenti.length} movimenti</span>
+        </div>
+        <div className="db-list">
+          {movimenti.map((m) => {
+            if (m.tipo === "trasferimento") {
+              const t = m.trasferimento;
+              return (
+                <Riga
+                  key={`tr-${m.id}`}
+                  icona="⇄"
+                  titolo={`${nomeConto(t.da_conto_id)} → ${nomeConto(t.a_conto_id)}`}
+                  sotto={`${dataBreve(t.data)}${t.nota ? ` · ${t.nota}` : ""} · trasferimento, non conta nel budget`}
+                  importo={conSegno(m.effetto)}
+                  entrata={m.effetto > 0}
+                />
+              );
+            }
+            const t = m.transazione;
+            const cat = separaEmoji(t.categorie?.sottocategoria || "");
+            return <Riga key={`tx-${m.id}`} icona={cat.emoji} titolo={t.descrizione} sotto={`${dataBreve(t.data)} · ${cat.nome}`} importo={conSegno(m.effetto)} entrata={m.effetto > 0} />;
           })}
+          <Riga icona="◷" titolo="Saldo iniziale" sotto={dal ? `${dal} · impostato in Impostazioni` : "non impostato · puoi metterlo in Impostazioni → Conti"} importo={euro(iniziale)} />
         </div>
       </section>
-
-      {aperto && <ModaleObiettivo c={c} theme={theme} obiettivo={aperto} conti={conti} onChiudi={() => setAperto(null)} ricarica={ricarica} setErrore={setErrore} />}
     </>
   );
 }
 
-function ModaleObiettivo({ c, theme, obiettivo, conti, onChiudi, ricarica, setErrore }) {
-  const nuovo = Boolean(obiettivo.nuovo);
-  const [form, setForm] = useState({
-    nome: nuovo ? "" : obiettivo.nome,
-    target: nuovo ? "" : String(obiettivo.target),
-    misura: obiettivo.misura || "versamenti",
-    conto_id: obiettivo.conto_id || conti.find((cn) => cn.spendibile === false)?.id || conti[0]?.id || "",
-    iniziale: !nuovo && Number(obiettivo.iniziale) > 0 ? String(obiettivo.iniziale) : "",
-  });
-  const [modifica, setModifica] = useState(nuovo);
-  const [errori, setErrori] = useState({});
-  const [inCorso, setInCorso] = useState(false);
-  const [confermaElimina, setConfermaElimina] = useState(false);
-
-  async function salva() {
-    const e = validaObiettivo(form);
-    setErrori(e);
-    if (Object.keys(e).length > 0) return;
-    setInCorso(true);
-    try {
-      if (nuovo) await creaObiettivo(form);
-      else await aggiornaObiettivo(obiettivo.id, form);
-      await ricarica();
-      onChiudi();
-    } catch (err) {
-      setErrori({ generico: err.message || "Non sono riuscito a salvare. Hai eseguito i passi SQL su Supabase?" });
-    } finally {
-      setInCorso(false);
-    }
-  }
-
-  async function togglePausa() {
-    try {
-      await aggiornaStatoObiettivo(obiettivo.id, obiettivo.stato === "Attivo" ? "In pausa" : "Attivo");
-      await ricarica();
-      onChiudi();
-    } catch (err) {
-      setErrore(err.message || "Non sono riuscito ad aggiornare l'obiettivo.");
-    }
-  }
-
-  async function elimina() {
-    try {
-      await eliminaObiettivo(obiettivo.id);
-      await ricarica();
-      onChiudi();
-    } catch (err) {
-      setErrore(err.message || "Non sono riuscito a eliminare l'obiettivo.");
-    }
-  }
-
-  const DESCR = {
-    versamenti: "Si riempie con le transazioni che colleghi (es. il PAC) più il già accumulato.",
-    conto: "Segue da solo il saldo del conto che scegli (es. il pocket). Niente transazioni da collegare.",
-    patrimonio: "Una tappa: segue il patrimonio netto totale.",
-  };
-  const etichetta = { fontSize: 11, color: c.inkSoft };
-  const valore = nuovo ? 0 : accumulatoObiettivo(obiettivo);
-
-  return (
-    <div onClick={onChiudi} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50, padding: 16 }}>
-      <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} style={{ background: c.surfaceRaised, border: `1px solid ${c.line}`, borderRadius: 16, width: "min(480px, 100%)", maxHeight: "90vh", overflowY: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14, color: c.ink }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
-          <div>
-            <div style={{ fontFamily: "'Fraunces', serif", fontSize: 18 }}>{nuovo ? (form.misura === "patrimonio" ? "Nuova tappa" : "Nuovo obiettivo") : obiettivo.nome}</div>
-            {!nuovo && (
-              <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 2 }}>
-                {euro(valore, 0)} di {euro(Number(obiettivo.target), 0)} · {statoVisibileObiettivo(obiettivo)}
-              </div>
-            )}
-          </div>
-          <button onClick={onChiudi} aria-label="Chiudi" style={{ fontSize: 20, color: c.inkSoft, lineHeight: 1 }}>
-            ×
-          </button>
-        </div>
-
-        {modifica ? (
-          <>
-            <div>
-              <label style={etichetta}>Nome</label>
-              <input value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} style={inputStyle(c, errori.nome)} placeholder={form.misura === "patrimonio" ? "es. Obiettivo 1 - Patrimonio" : "es. Fondo Auto"} />
-              {errori.nome && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.nome}</div>}
-            </div>
-            <div>
-              <label style={etichetta}>Target (€)</label>
-              <input type="number" value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} style={inputStyle(c, errori.target)} placeholder="10000" />
-              {errori.target && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.target}</div>}
-            </div>
-            <div style={{ display: "grid", gap: 8 }}>
-              <span style={etichetta}>Come si misura</span>
-              {Object.entries(MISURE_OBIETTIVO).map(([k, l]) => (
-                <button
-                  key={k}
-                  type="button"
-                  aria-pressed={form.misura === k}
-                  onClick={() => setForm({ ...form, misura: k })}
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "auto minmax(0,1fr)",
-                    gap: "2px 12px",
-                    textAlign: "left",
-                    border: `1.5px solid ${form.misura === k ? c.gold : c.line}`,
-                    background: form.misura === k ? `${c.gold}1F` : "transparent",
-                    borderRadius: 12,
-                    padding: "10px 12px",
-                  }}
-                >
-                  <span style={{ width: 16, height: 16, borderRadius: "50%", border: form.misura === k ? `5px solid ${c.gold}` : `2px solid ${c.line}`, marginTop: 2, gridRow: "span 2" }} />
-                  <b style={{ fontWeight: 600, fontSize: 14 }}>{l}</b>
-                  <span style={{ fontSize: 12, color: c.inkSoft }}>{DESCR[k]}</span>
-                </button>
-              ))}
-            </div>
-            {form.misura === "conto" && (
-              <div>
-                <label style={etichetta}>Quale conto</label>
-                <select value={form.conto_id} onChange={(e) => setForm({ ...form, conto_id: e.target.value })} style={inputStyle(c, errori.conto_id)}>
-                  {conti.map((cn) => (
-                    <option key={cn.id} value={cn.id}>
-                      {cn.nome} · {euro(cn.saldo, 0)}
-                    </option>
-                  ))}
-                </select>
-                {errori.conto_id && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.conto_id}</div>}
-              </div>
-            )}
-            {form.misura === "versamenti" && (
-              <div>
-                <label style={etichetta}>Già accumulato prima di Bilancio (€, facoltativo)</label>
-                <input type="number" step="0.01" value={form.iniziale} onChange={(e) => setForm({ ...form, iniziale: e.target.value })} style={inputStyle(c, errori.iniziale)} placeholder="0" />
-                {errori.iniziale && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.iniziale}</div>}
-              </div>
-            )}
-            {errori.generico && <div style={{ fontSize: 12, color: ROSSO }}>{errori.generico}</div>}
-            <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={nuovo ? onChiudi : () => setModifica(false)} style={{ flex: 1, borderRadius: 8, padding: "9px 0", fontSize: 13, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
-                Annulla
-              </button>
-              <button onClick={salva} disabled={inCorso} style={{ flex: 1, borderRadius: 8, padding: "9px 0", fontSize: 13, background: c.gold, color: c.surface, fontWeight: 600, opacity: inCorso ? 0.6 : 1 }}>
-                {inCorso ? "…" : nuovo ? "Crea" : "Salva modifiche"}
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            {obiettivo.misura === "patrimonio" && (
-              <div style={{ fontSize: 13, color: c.inkSoft, background: c.surface, border: `1px solid ${c.line}`, borderRadius: 10, padding: "10px 12px", lineHeight: 1.5 }}>
-                Segue il <b style={{ color: c.ink }}>patrimonio netto totale</b>, oggi {euro(valore, 0)}. Cresce e scende da solo con conti, obiettivi a versamenti, libretto, buoni e trading.
-              </div>
-            )}
-            {obiettivo.misura === "conto" && (
-              <div style={{ fontSize: 13, color: c.inkSoft, background: c.surface, border: `1px solid ${c.line}`, borderRadius: 10, padding: "10px 12px", lineHeight: 1.5 }}>
-                Segue il saldo di <b style={{ color: c.ink }}>{conti.find((cn) => cn.id === obiettivo.conto_id)?.nome || "un conto eliminato"}</b>, oggi {euro(valore, 0)}. Per farlo crescere registra un trasferimento verso quel conto.
-              </div>
-            )}
-            {aVersamenti(obiettivo) && (
-              <div>
-                <div style={{ fontSize: 11, letterSpacing: 0.4, color: c.inkSoft, marginBottom: 6 }}>STORICO VERSAMENTI</div>
-                {obiettivo.storico?.length === 0 && !(Number(obiettivo.iniziale) > 0) && <div style={{ fontSize: 12, color: c.inkSoft }}>Nessun versamento ancora — collegane uno da Transazioni.</div>}
-                {obiettivo.storico?.map((h, i) => (
-                  <div key={h.id} style={{ padding: "8px 0", borderTop: i > 0 ? `1px solid ${c.line}` : "none", display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-                    <span style={{ color: c.inkSoft }}>{new Date(h.data).toLocaleDateString("it-IT", { day: "2-digit", month: "short", year: "numeric" })}</span>
-                    <span>{euro(Math.abs(h.importo))}</span>
-                  </div>
-                ))}
-                {Number(obiettivo.iniziale) > 0 && (
-                  <div style={{ padding: "8px 0", borderTop: obiettivo.storico?.length ? `1px solid ${c.line}` : "none", display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-                    <span style={{ color: c.inkSoft }}>Accumulato prima di Bilancio</span>
-                    <span>{euro(Number(obiettivo.iniziale))}</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!confermaElimina ? (
-              <div style={{ display: "grid", gap: 8 }}>
-                <button onClick={() => setModifica(true)} style={{ borderRadius: 8, padding: "9px 0", fontSize: 13, fontWeight: 600, background: c.gold, color: c.surface }}>
-                  Modifica
-                </button>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {obiettivo.misura !== "patrimonio" && statoVisibileObiettivo(obiettivo) !== "Archiviato" && (
-                    <button onClick={togglePausa} style={{ flex: 1, borderRadius: 8, padding: "9px 0", fontSize: 13, border: `1px solid ${c.line}`, color: c.ink, background: "transparent" }}>
-                      {obiettivo.stato === "Attivo" ? "Metti in pausa" : "Riprendi"}
-                    </button>
-                  )}
-                  <button onClick={() => setConfermaElimina(true)} style={{ flex: 1, borderRadius: 8, padding: "9px 0", fontSize: 13, border: `1px solid ${MACRO.Desiderio[theme]}`, color: MACRO.Desiderio[theme], background: "transparent" }}>
-                    Elimina
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div style={{ background: "#A6403A15", border: `1px solid ${ROSSO}`, borderRadius: 10, padding: 12 }}>
-                <div style={{ fontSize: 12, marginBottom: 10 }}>
-                  Eliminare <strong>{obiettivo.nome}</strong>? Non si può annullare. Le transazioni collegate restano.
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button onClick={() => setConfermaElimina(false)} style={{ flex: 1, borderRadius: 8, padding: "8px 0", fontSize: 12, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
-                    Annulla
-                  </button>
-                  <button onClick={elimina} style={{ flex: 1, borderRadius: 8, padding: "8px 0", fontSize: 12, background: ROSSO, color: "#fff", fontWeight: 600 }}>
-                    Sì, elimina
-                  </button>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-const CSS_OB = `
-.ob-card { background: var(--ob-surface); border: 1px solid var(--ob-line); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; color: var(--ob-ink); }
-.ob-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-.ob-title { font-family: 'Fraunces', serif; font-size: 17px; }
-.ob-sub { font-size: 12.5px; color: var(--ob-soft); }
-.ob-btn { background: var(--ob-gold); color: var(--ob-surface); border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; }
-.ob-ghost { border: 1px solid var(--ob-line); border-radius: 8px; padding: 7px 12px; font-size: 13px; color: var(--ob-soft); background: transparent; }
-.ob-ghost[aria-pressed="true"] { background: var(--ob-gold); color: var(--ob-surface); border-color: var(--ob-gold); }
-.ob-ladder { position: relative; height: 64px; margin: 18px 34px 4px; }
-.ob-rail { position: absolute; left: 0; right: 0; top: 20px; height: 10px; border-radius: 5px; background: var(--ob-line2); }
-.ob-fill { position: absolute; left: 0; top: 20px; height: 10px; border-radius: 5px; background: linear-gradient(90deg, color-mix(in srgb, var(--ob-gold) 55%, transparent), var(--ob-gold)); }
-.ob-stop { position: absolute; top: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; width: 70px; }
-.ob-stop i { width: 18px; height: 18px; border-radius: 50%; background: var(--ob-raised); border: 3px solid var(--ob-line); margin-top: 16px; }
-.ob-stop.done i { background: var(--ob-gold); border-color: var(--ob-gold); }
-.ob-stop.next i { border-color: var(--ob-gold); }
-.ob-stop span { font-size: 12px; font-weight: 600; color: var(--ob-soft); white-space: nowrap; }
-.ob-stop.next span { color: var(--ob-gold); }
-.ob-you { position: absolute; top: -10px; transform: translateX(-50%); font-size: 11px; font-weight: 700; color: var(--ob-surface); background: var(--ob-ink); border-radius: 20px; padding: 2px 8px; white-space: nowrap; }
-.ob-next { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: color-mix(in srgb, var(--ob-gold) 13%, transparent); border-radius: 12px; padding: 12px 14px; }
-.ob-next b { font-size: 19px; }
-.ob-miles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.ob-mile { border: 1px solid var(--ob-line); border-radius: 12px; padding: 12px; background: var(--ob-raised); display: grid; gap: 6px; text-align: left; color: var(--ob-ink); }
-.ob-mile:hover, .ob-goal:hover { border-color: var(--ob-gold); }
-.ob-mile .v { font-size: 18px; font-weight: 600; }
-.ob-bar { display: block; height: 6px; border-radius: 3px; background: var(--ob-line2); overflow: hidden; }
-.ob-bar > span { display: block; height: 100%; border-radius: 3px; }
-.ob-goal { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 2fr) auto; gap: 8px 16px; align-items: center; background: var(--ob-raised); border: 1px solid var(--ob-line); border-radius: 12px; padding: 14px; text-align: left; width: 100%; color: var(--ob-ink); }
-@media (max-width: 640px) { .ob-goal { grid-template-columns: minmax(0, 1fr) auto; } .ob-goal .ob-bar { grid-column: 1 / -1; grid-row: 2; } }
-.ob-goal .nm { font-weight: 500; font-size: 14px; }
-.ob-goal .how { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ob-soft); margin-top: 3px; }
-.ob-chip { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 20px; background: var(--ob-line2); color: var(--ob-soft); }
-.ob-goal .val { font-weight: 600; white-space: nowrap; text-align: right; font-size: 14px; }
-.ob-goal .val small { display: block; font-weight: 400; font-size: 12px; color: var(--ob-soft); }
-`;
-
 /* ---------------------------------------------------------------
-   LIBRETTO, BUONI E OBBLIGAZIONI
-   Soldi non spendibili: contano nel patrimonio totale, mai nel
-   saldo dei conti né nel budget del mese. Non vanno inseriti come
-   transazioni.
+   Stili della Dashboard (classi con prefisso db- per non toccare
+   il resto del sito). I colori arrivano come variabili CSS dal tema.
 ----------------------------------------------------------------*/
-const STATI_BUONO = ["Bloccato", "In scadenza", "Scambiato"];
-const FORM_BUONO_VUOTO = { tipo: "Buono fruttifero", nome: "", importo: "", scadenza: "", target: "" };
+const CSS = `
+.db { display: flex; flex-direction: column; gap: 20px; max-width: 1180px; margin: 0 auto; color: var(--ink); font-variant-numeric: tabular-nums; }
+.db h1, .db h2 { font-family: 'Fraunces', serif; font-weight: 500; margin: 0; }
+.db h1 { font-size: 26px; }
+.db h2 { font-size: 16px; }
+.db-greet p { margin: 4px 0 0; color: var(--ink-soft); font-size: 14px; }
 
-function ordinaPerScadenza(lista) {
-  return [...lista].sort((a, b) => {
-    if (!a.scadenza) return 1;
-    if (!b.scadenza) return -1;
-    return a.scadenza.localeCompare(b.scadenza);
-  });
+.db-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+.db-card { background: var(--raised); border: 1px solid var(--line); border-radius: 18px; padding: 20px; box-shadow: var(--shadow); min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.db-flat { background: var(--surface); box-shadow: none; }
+.db-kpis { grid-column: span 12; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.db-budget { grid-column: span 7; }
+.db-goal { grid-column: span 5; }
+.db-cat, .db-trend { grid-column: span 12; }
+.db-sub, .db-last { grid-column: span 6; }
+@media (max-width: 980px) {
+  .db-hero, .db-kpis, .db-budget, .db-goal { grid-column: span 12; }
+}
+@media (max-width: 640px) {
+  .db-kpis { grid-template-columns: minmax(0, 1fr); }
+  .db-sub, .db-last { grid-column: span 12; }
 }
 
-function SezioneBuoni({ c, theme, buoni, setBuoni, setErrore }) {
-  const [nuovoVisibile, setNuovoVisibile] = useState(false);
-  const [nuovo, setNuovo] = useState(FORM_BUONO_VUOTO);
-  const [erroriNuovo, setErroriNuovo] = useState({});
-  const [inCorso, setInCorso] = useState(false);
+.db-h { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.db-label { font-size: 12px; font-weight: 500; color: var(--ink-soft); display: flex; align-items: center; }
+.db-small { font-size: 12px; color: var(--ink-soft); }
+.db-hint { font-size: 12.5px; color: var(--ink-soft); line-height: 1.5; max-width: 42ch; margin-top: 4px; }
+.db-row-wrap { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.db-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 
-  const [modificaId, setModificaId] = useState(null);
-  const [modifica, setModifica] = useState(null);
-  const [erroriModifica, setErroriModifica] = useState({});
-  const [eliminaId, setEliminaId] = useState(null);
+.db-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.db-big { display: inline-block; white-space: nowrap; font-family: 'Inter', sans-serif; font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
+.db-big .cur { font-size: .52em; font-weight: 500; vertical-align: .6em; margin-right: .1em; color: var(--ink-soft); }
+.db-big .dec { font-size: .48em; font-weight: 500; vertical-align: .8em; color: var(--ink-soft); }
+.db-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; padding: 4px 9px; border-radius: 20px; }
+.db-pill.up { background: color-mix(in srgb, var(--ris) 14%, transparent); color: var(--ris); }
+.db-pill.down { background: color-mix(in srgb, var(--des) 14%, transparent); color: var(--des); }
 
-  async function crea() {
-    const errori = validaBuono(nuovo);
-    setErroriNuovo(errori);
-    if (Object.keys(errori).length > 0) return;
+.db-kpi { gap: 8px; padding: 18px; justify-content: space-between; }
+.db-kpi-v { font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.db-stack { display: flex; height: 6px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--line-soft); }
+.db-stack span { display: block; height: 100%; }
+.db-mini { display: flex; align-items: flex-end; gap: 4px; height: 44px; margin-top: 6px; }
+.db-mini span { flex: 1; border-radius: 3px 3px 0 0; opacity: .35; }
+.db-mini span:last-child { opacity: 1; }
+.db-mini-l { display: flex; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--ink-mute); margin-top: 4px; }
 
-    setInCorso(true);
-    try {
-      const creato = await creaBuono(nuovo);
-      setBuoni(ordinaPerScadenza([...buoni, creato]));
-      setNuovo(FORM_BUONO_VUOTO);
-      setNuovoVisibile(false);
-    } catch (err) {
-      setErroriNuovo({ generico: err.message || "Non sono riuscito a salvare la voce." });
-    } finally {
-      setInCorso(false);
-    }
-  }
+.db-left-big { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.db-left-big .amt { font-size: 32px; font-weight: 600; letter-spacing: -0.02em; }
+.db-left-big .txt { color: var(--ink-soft); font-size: 13px; }
+.db-meters { display: flex; flex-direction: column; gap: 16px; }
+.db-meter-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 7px; font-size: 13px; flex-wrap: wrap; }
+.db-meter-h .who { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.db-meter-h .who i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.db-meter-h .perc { color: var(--ink-mute); font-weight: 400; }
+.db-meter-h .vals { font-size: 12px; color: var(--ink-soft); }
+.db-meter-h .vals b { color: var(--ink); font-weight: 600; }
+.db-track { position: relative; height: 10px; border-radius: 5px; background: var(--line-soft); }
+.db-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; transition: width .6s ease; }
+.db-pace { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); opacity: .55; border-radius: 1px; }
+.db-meter-f { font-size: 11.5px; color: var(--ink-soft); margin-top: 6px; }
+.db-meter-f b { color: var(--ink); font-weight: 500; }
+.db-legend-pace { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-soft); }
+.db-legend-pace i { width: 2px; height: 12px; background: var(--ink); opacity: .55; display: inline-block; }
 
-  function apriModifica(b) {
-    setModificaId(b.id);
-    setModifica({ tipo: b.tipo || "Buono fruttifero", nome: b.nome, importo: String(b.importo), scadenza: b.scadenza || "", target: b.target ? String(b.target) : "" });
-    setErroriModifica({});
-    setEliminaId(null);
-  }
+.db-goals { display: flex; flex-direction: column; gap: 14px; }
+.db-goal-h { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 6px; }
+.db-goal-h span:last-child { color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
 
-  async function salvaModifica() {
-    const errori = validaBuono(modifica);
-    setErroriModifica(errori);
-    if (Object.keys(errori).length > 0) return;
+.db-macro-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; }
+@media (max-width: 860px) { .db-macro-cols { grid-template-columns: minmax(0, 1fr); } }
+.db-mcol { display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+.db-mcol-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid var(--mc); }
+.db-mcol-h .n { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.db-mcol-h .n i { width: 10px; height: 10px; border-radius: 3px; background: var(--mc); display: inline-block; }
+.db-mcol-h .t { font-size: 13px; font-weight: 600; }
+.db-mcol-h .t small { font-weight: 400; color: var(--ink-soft); font-size: 11.5px; margin-left: 4px; }
+.db-catrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; font-size: 13px; }
+.db-catrow .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-catrow .amt { font-weight: 500; white-space: nowrap; }
+.db-catrow .pct { color: var(--ink-mute); font-weight: 400; font-size: 11.5px; margin-left: 6px; }
+.db-catrow .bar { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: var(--line-soft); overflow: hidden; }
+.db-catrow .bar span { display: block; height: 100%; border-radius: 4px; transition: width .6s ease; }
 
-    setInCorso(true);
-    try {
-      const aggiornato = await aggiornaBuono(modificaId, modifica);
-      setBuoni(ordinaPerScadenza(buoni.map((x) => (x.id === modificaId ? aggiornato : x))));
-      setModificaId(null);
-    } catch (err) {
-      setErroriModifica({ generico: err.message || "Non sono riuscito a salvare le modifiche." });
-    } finally {
-      setInCorso(false);
-    }
-  }
+.db-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.db-seg button { font-size: 12px; padding: 5px 10px; color: var(--ink-soft); }
+.db-seg button[aria-pressed="true"] { background: var(--gold); color: var(--surface); }
+.db-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--ink-soft); }
+.db-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.db-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.db-legend i.line { height: 2px; width: 14px; border-radius: 1px; }
 
-  async function cambiaStato(b, stato) {
-    try {
-      const aggiornato = await aggiornaStatoBuono(b.id, stato);
-      setBuoni(buoni.map((x) => (x.id === b.id ? aggiornato : x)));
-    } catch (err) {
-      setErrore(err.message || "Non sono riuscito ad aggiornare lo stato.");
-    }
-  }
+.db-vals-wrap { overflow-x: auto; min-width: 0; width: 100%; }
+.db-vtab { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 520px; }
+.db-vtab th, .db-vtab td { padding: 7px 6px; text-align: right; white-space: nowrap; }
+.db-vtab th { font-weight: 500; color: var(--ink-soft); font-size: 11.5px; letter-spacing: .03em; text-transform: uppercase; }
+.db-vtab th:first-child, .db-vtab td:first-child { text-align: left; color: var(--ink-soft); font-weight: 500; }
+.db-vtab tr + tr td { border-top: 1px solid var(--line-soft); }
+.db-vtab td i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+.db-vtab .pos { color: var(--ris); font-weight: 600; }
+.db-vtab .neg { color: var(--des); font-weight: 600; }
+.db-vtab .cur { background: var(--gold-soft); }
 
-  async function rimuovi(b) {
-    try {
-      await eliminaBuono(b.id);
-      setBuoni(buoni.filter((x) => x.id !== b.id));
-      setEliminaId(null);
-    } catch (err) {
-      setErrore(err.message || "Non sono riuscito a eliminare la voce.");
-    }
-  }
+.db-tip { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; box-shadow: 0 8px 24px -12px rgba(0,0,0,.4); min-width: 170px; color: var(--ink); }
+.db-tip b { display: block; font-family: 'Fraunces', serif; font-weight: 500; font-size: 13px; margin-bottom: 6px; }
+.db-tip-r { display: flex; justify-content: space-between; gap: 14px; }
+.db-tip-r i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+.db-tip-r.tot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); font-weight: 600; }
 
-  const totale = buoni.reduce((s, b) => s + (Number(b.importo) || 0), 0);
+.db-sub-total { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.db-sub-total .v { font-size: 26px; font-weight: 600; }
+.db-list { display: flex; flex-direction: column; }
+.db-riga { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line-soft); font-size: 13px; }
+.db-riga:first-child { border-top: 0; padding-top: 0; }
+.db-riga .l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.db-riga .ic { width: 30px; height: 30px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); display: grid; place-items: center; font-size: 14px; flex: none; }
+.db-riga .t { min-width: 0; }
+.db-riga .t div:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-riga .t div:last-child { font-size: 11.5px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-riga .a { font-weight: 500; white-space: nowrap; }
+.db-riga .a.in { color: var(--ris); }
+@media (prefers-reduced-motion: reduce) { .db-fill, .db-catrow .bar span { transition: none; } }
 
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4, gap: 8, flexWrap: "wrap" }}>
-        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15 }}>Libretto, buoni, obbligazioni e fondo trading</div>
-        <button onClick={() => setNuovoVisibile(!nuovoVisibile)} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "6px 10px", fontSize: 12 }}>
-          + Aggiungi
-        </button>
-      </div>
-      <div style={{ fontSize: 12, color: c.inkSoft, marginBottom: 12 }}>
-        Soldi che hai ma non puoi spendere subito. Contano nel patrimonio totale ({euro(totale)}), non nel saldo né nel budget del mese, quindi non vanno inseriti anche come transazioni. Puoi dare a una voce un target (es. Fondo trading a €10.000) per vedere quanto manca.
-      </div>
+/* patrimonio e carte */
+.db-patr { grid-column: span 12; gap: 18px; }
+.db-patr-top { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: center; }
+@media (max-width: 820px) { .db-patr-top { grid-template-columns: minmax(0, 1fr); } }
+.db-comp-box { display: grid; gap: 14px; }
+.db-comp { display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--line-soft); }
+.db-comp span { display: block; height: 100%; }
+.db-comp-leg { display: flex; flex-wrap: wrap; gap: 10px 22px; }
+.db-comp-leg div { display: flex; flex-direction: column; gap: 2px; }
+.db-comp-leg .k { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); }
+.db-comp-leg .k i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.db-comp-leg .v { font-size: 17px; font-weight: 600; }
+.db-spend { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.db-toggle { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-top: 1px solid var(--line-soft); margin: 0 -20px -20px; width: calc(100% + 40px); border-radius: 0 0 18px 18px; font-weight: 600; font-size: 14px; color: var(--gold); }
+.db-toggle:hover { background: var(--gold-soft); }
+.db-toggle .chev { transition: transform .2s; }
+.db-patr.open .db-toggle { border-radius: 0; border-bottom: 1px solid var(--line-soft); margin-bottom: 0; }
+.db-patr.open .chev { transform: rotate(180deg); }
+.db-accts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 22px; }
+@media (max-width: 820px) { .db-accts { grid-template-columns: minmax(0, 1fr); } }
+.db-grp h3 { font-family: 'Fraunces', serif; font-weight: 500; font-size: 16px; margin: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid var(--gc); }
+.db-grp h3 small { font-family: 'Inter', sans-serif; font-size: 15px; font-weight: 600; }
+.db-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+.db-row:last-child { border-bottom: 0; }
+.db-row .num { font-weight: 600; white-space: nowrap; }
+.db-acards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 320px); gap: 16px; overflow-x: auto; padding: 12px 2px 14px; scroll-snap-type: x mandatory; }
+.db-acards > * { scroll-snap-align: start; }
 
-      {nuovoVisibile && (
-        <FormBuono c={c} valori={nuovo} setValori={setNuovo} errori={erroriNuovo} inCorso={inCorso} etichetta="Salva" onSalva={crea} onAnnulla={() => setNuovoVisibile(false)} />
-      )}
+.cc { position: relative; aspect-ratio: 1.586; width: 100%; max-width: 440px; border-radius: 18px; padding: 5.5% 6.5%; color: #fff; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 0 18px 40px -22px rgba(0,0,0,.65), inset 0 1px 0 rgba(255,255,255,.25); isolation: isolate; text-align: left; border: 0; font: inherit; }
+.cc::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(120% 90% at 100% 0%, rgba(255,255,255,.22), transparent 55%), radial-gradient(90% 70% at 0% 100%, rgba(0,0,0,.25), transparent 60%); }
+.cc::after { content: ""; position: absolute; inset: 0; z-index: -1; background: repeating-linear-gradient(115deg, rgba(255,255,255,.03) 0 2px, transparent 2px 7px); }
+button.cc { cursor: pointer; transition: transform .15s; }
+button.cc:hover { transform: translateY(-3px); }
+button.cc:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.cc .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.cc .name { font-weight: 700; font-size: clamp(15px, 2.4vw, 19px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc .kind { font-size: 12px; opacity: .8; margin-top: 2px; }
+.cc .mid { display: flex; align-items: center; gap: 12px; }
+.cc .chip { width: 16%; max-width: 52px; aspect-ratio: 1.3; border-radius: 7px; background: linear-gradient(135deg, #f6e3a1, #c9a44c 45%, #f1d98a 60%, #b48a33); position: relative; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+.cc .chip::before { content: ""; position: absolute; inset: 22% 30%; border: 1px solid rgba(0,0,0,.18); border-radius: 3px; }
+.cc .chip::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid rgba(0,0,0,.18); }
+.cc .nfc { width: 26px; height: 26px; opacity: .85; flex: none; }
+.cc .lbl2 { font-size: 12px; opacity: .8; }
+.cc .amt { font-size: clamp(22px, 4.4vw, 34px); font-weight: 600; letter-spacing: -.01em; line-height: 1.05; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc .amt .c { font-size: .52em; font-weight: 500; vertical-align: .6em; margin-right: .08em; opacity: .75; }
+.cc .amt .d { font-size: .48em; font-weight: 500; vertical-align: .8em; opacity: .75; }
+.cc .bot { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+.cc .tiny { font-size: 11px; opacity: .75; text-align: right; flex: none; }
+.p-card { max-width: 520px; background: linear-gradient(135deg, #2a2112 0%, #5a4519 38%, #a97a22 62%, #3a2d12 100%); color: #fbf3dc; }
+.p-card .brandmark { display: flex; align-items: center; gap: 8px; font-family: 'Fraunces', serif; font-size: clamp(16px, 2.6vw, 21px); }
+.p-card .brandmark span { width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid #f1d98a; display: grid; place-items: center; font-size: 13px; }
 
-      {buoni.length === 0 && <div style={{ fontSize: 13, color: c.inkSoft }}>Nessuna voce ancora.</div>}
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        {buoni.map((b) =>
-          modificaId === b.id ? (
-            <FormBuono key={b.id} c={c} valori={modifica} setValori={setModifica} errori={erroriModifica} inCorso={inCorso} etichetta="Salva modifiche" onSalva={salvaModifica} onAnnulla={() => setModificaId(null)} />
-          ) : (
-            <div key={b.id} style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 10, letterSpacing: 0.4, padding: "2px 7px", borderRadius: 20, border: `1px solid ${c.line}`, color: c.inkSoft, background: c.bg }}>{(b.tipo || "Buono fruttifero").toUpperCase()}</span>
-                    <span style={{ fontSize: 14 }}>{b.nome}</span>
-                  </div>
-                  {b.scadenza && <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 3 }}>scade il {new Date(b.scadenza).toLocaleDateString("it-IT")}</div>}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                  {(b.tipo || "Buono fruttifero") === "Buono fruttifero" && (
-                    <select
-                      value={b.stato}
-                      onChange={(e) => cambiaStato(b, e.target.value)}
-                      style={{ fontSize: 11, borderRadius: 20, background: c.bg, border: `1px solid ${c.line}`, color: c.inkSoft, padding: "3px 8px" }}
-                    >
-                      {STATI_BUONO.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 14 }}>{euro(b.importo)}</span>
-                  <button onClick={() => apriModifica(b)} style={{ fontSize: 12, color: c.gold }}>
-                    Modifica
-                  </button>
-                  <button onClick={() => setEliminaId(b.id)} aria-label={`Elimina ${b.nome}`} style={{ color: c.inkSoft, fontSize: 16, lineHeight: 1 }}>
-                    ×
-                  </button>
-                </div>
-              </div>
-              <BarraTarget c={c} theme={theme} voce={b} />
-              {eliminaId === b.id && (
-                <div style={{ background: "#A6403A15", border: `1px solid ${ROSSO}`, borderRadius: 10, padding: 10, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 12 }}>
-                    Eliminare <strong>{b.nome}</strong>? Non si può annullare.
-                  </span>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <button onClick={() => setEliminaId(null)} style={{ borderRadius: 8, padding: "6px 12px", fontSize: 12, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
-                      Annulla
-                    </button>
-                    <button onClick={() => rimuovi(b)} style={{ borderRadius: 8, padding: "6px 12px", fontSize: 12, background: ROSSO, color: "#fff", fontWeight: 500 }}>
-                      Sì, elimina
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )
-        )}
-      </div>
-    </div>
-  );
-}
-
-function FormBuono({ c, valori, setValori, errori, inCorso, etichetta, onSalva, onAnnulla }) {
-  const serveScadenza = valori.tipo === "Buono fruttifero";
-  return (
-    <div style={{ background: c.surface, border: `1px dashed ${c.lineStrong}`, borderRadius: 12, padding: 14, marginBottom: 12, display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-        <div>
-          <label style={{ fontSize: 11, color: c.inkSoft }}>Tipo</label>
-          <select value={valori.tipo} onChange={(e) => setValori({ ...valori, tipo: e.target.value })} style={inputStyle(c, errori.tipo)}>
-            {TIPI_PATRIMONIO.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label style={{ fontSize: 11, color: c.inkSoft }}>Nome</label>
-          <input
-            value={valori.nome}
-            onChange={(e) => setValori({ ...valori, nome: e.target.value })}
-            style={inputStyle(c, errori.nome)}
-            placeholder={{ Libretto: "es. Libretto Postale", Obbligazioni: "es. BTP Valore 2030", "Fondo trading": "es. Capitale trading" }[valori.tipo] || "es. Buono 3x4"}
-          />
-          {errori.nome && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.nome}</div>}
-        </div>
-        <div>
-          <label style={{ fontSize: 11, color: c.inkSoft }}>Importo (€)</label>
-          <input type="number" step="0.01" value={valori.importo} onChange={(e) => setValori({ ...valori, importo: e.target.value })} style={inputStyle(c, errori.importo)} placeholder="3000" />
-          {errori.importo && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.importo}</div>}
-        </div>
-        <div>
-          <label style={{ fontSize: 11, color: c.inkSoft }}>Scadenza{serveScadenza ? "" : " (opzionale)"}</label>
-          <input type="date" value={valori.scadenza} onChange={(e) => setValori({ ...valori, scadenza: e.target.value })} style={inputStyle(c, errori.scadenza)} />
-          {errori.scadenza && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.scadenza}</div>}
-        </div>
-        <div>
-          <label style={{ fontSize: 11, color: c.inkSoft }}>Target € (opzionale)</label>
-          <input type="number" step="0.01" value={valori.target} onChange={(e) => setValori({ ...valori, target: e.target.value })} style={inputStyle(c, errori.target)} placeholder={valori.tipo === "Fondo trading" ? "10000" : "nessuno"} />
-          {errori.target && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{errori.target}</div>}
-        </div>
-      </div>
-      {errori.generico && <div style={{ fontSize: 12, color: ROSSO }}>{errori.generico}</div>}
-      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-        <button onClick={onAnnulla} style={{ borderRadius: 8, padding: "8px 14px", fontSize: 13, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
-          Annulla
-        </button>
-        <button onClick={onSalva} disabled={inCorso} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 500, opacity: inCorso ? 0.6 : 1 }}>
-          {inCorso ? "…" : etichetta}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** Barra di avanzamento verso il target di una voce (solo se ha un target). */
-function BarraTarget({ c, theme, voce }) {
-  const p = progressoVoce(voce);
-  if (!p) return null;
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <div style={{ background: c.line, height: 8, borderRadius: 4, overflow: "hidden" }}>
-        <div style={{ width: `${p.percentuale}%`, height: "100%", background: p.raggiunto ? MACRO.Risparmio[theme] : c.gold }} />
-      </div>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", fontSize: 12, color: c.inkSoft }}>
-        <span>
-          {p.percentuale.toFixed(0)}% di {euro(voce.target)}
-        </span>
-        <span>{p.raggiunto ? "" : `mancano ${euro(p.mancante)}`}</span>
-      </div>
-      {p.raggiunto && (
-        <div style={{ fontSize: 12, color: MACRO.Risparmio[theme], background: `${MACRO.Risparmio[theme]}15`, border: `1px solid ${MACRO.Risparmio[theme]}40`, borderRadius: 8, padding: "8px 10px" }}>
-          Target raggiunto.{" "}
-          {voce.tipo === "Fondo trading"
-            ? "Da ora puoi registrare i nuovi profitti in Transazioni come entrata (📈 P/L Trading Profitto): conteranno come soldi da spendere."
-            : "Puoi alzare il target o lasciarlo così."}
-        </div>
-      )}
-    </div>
-  );
-}
+/* dettaglio conto */
+.db-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-weight: 600; color: var(--gold); font-size: 14px; align-self: flex-start; }
+.db-acc-head { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .db-acc-head { grid-template-columns: minmax(0, 1fr); } }
+.db-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.db-fact { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.db-fact .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+`;
