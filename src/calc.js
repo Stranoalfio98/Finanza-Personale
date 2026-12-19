@@ -722,11 +722,16 @@ export function valutazioneDaSalvare(valutazione, macrocategoria) {
   return CHIAVI_VALUTAZIONE.includes(valutazione) ? valutazione : null;
 }
 
-/** Le spese dei Desideri di un periodo: `{ anno }` per un anno intero, `{ mese: "YYYY-MM" }` per un mese. */
-export function speseDesiderioPeriodo(transazioni, { anno, mese } = {}) {
+/**
+ * Le spese dei Desideri di un periodo: `{ anno }` per un anno intero,
+ * `{ mese: "YYYY-MM" }` per un mese, `{ chiavi: [...] }` per un elenco di mesi.
+ */
+export function speseDesiderioPeriodo(transazioni, { anno, mese, chiavi } = {}) {
+  const insieme = chiavi ? new Set(chiavi) : null;
   return transazioni.filter((t) => {
     if (!eSpesaDesiderio(t)) return false;
     if (mese) return meseChiave(t.data) === mese;
+    if (insieme) return insieme.has(meseChiave(t.data));
     if (anno) return t.data.slice(0, 4) === String(anno);
     return true;
   });
@@ -780,9 +785,14 @@ export function riepilogoValutazioni(transazioni, periodo = {}) {
   };
 }
 
+/** Per ogni mese richiesto: euro dei Desideri divisi per giudizio. */
+export function valutazioniPerChiavi(transazioni, chiavi) {
+  return chiavi.map((chiave) => ({ chiave, mese: etichettaMese(chiave), ...riepilogoValutazioni(transazioni, { mese: chiave }).per }));
+}
+
 /** Per ogni mese dell'anno: euro dei Desideri divisi per giudizio. */
 export function valutazioniPerMese(transazioni, anno) {
-  return chiaviAnno(anno).map((chiave) => ({ chiave, mese: etichettaMese(chiave), ...riepilogoValutazioni(transazioni, { mese: chiave }).per }));
+  return valutazioniPerChiavi(transazioni, chiaviAnno(anno));
 }
 
 /* ------------------------------------------------------------------
