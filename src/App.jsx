@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useAuth } from "./lib/useAuth.js";
 import Login from "./pages/Login.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
@@ -20,14 +20,59 @@ const PAGINE = [
 // ingranaggio nell'header, come deciso nell'anteprima — è una pagina
 // che si tocca di rado, non tutti i giorni come le altre.
 
+// Tema: "light" | "dark" | "auto" (segue il telefono o il computer).
+// La scelta resta salvata in questo browser.
+const CHIAVE_TEMA = "bilancio-tema";
+
+function leggiPreferenza() {
+  try {
+    const v = localStorage.getItem(CHIAVE_TEMA);
+    return v === "light" || v === "dark" || v === "auto" ? v : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function useTema() {
+  const [preferenza, setPreferenzaStato] = useState(leggiPreferenza);
+  const [sistemaScuro, setSistemaScuro] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq) return;
+    const cambia = (e) => setSistemaScuro(e.matches);
+    mq.addEventListener("change", cambia);
+    return () => mq.removeEventListener("change", cambia);
+  }, []);
+
+  const theme = preferenza === "auto" ? (sistemaScuro ? "dark" : "light") : preferenza;
+
+  // Sfondo della pagina e controlli nativi (date, select, barre) nel tema giusto.
+  useEffect(() => {
+    document.documentElement.style.colorScheme = theme;
+    document.body.style.background = PALETTE[theme].bg;
+  }, [theme]);
+
+  function setPreferenza(v) {
+    setPreferenzaStato(v);
+    try {
+      localStorage.setItem(CHIAVE_TEMA, v);
+    } catch {
+      /* browser senza memoria locale: la scelta vale fino alla chiusura */
+    }
+  }
+
+  return { theme, preferenza, setPreferenza };
+}
+
 export default function App() {
   const auth = useAuth();
   const [pagina, setPagina] = useState("dashboard");
-  const [theme] = useState("light");
+  const { theme, preferenza, setPreferenza } = useTema();
 
   if (auth.caricamento) {
     return (
-      <div style={{ background: PALETTE.light.bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: PALETTE.light.inkSoft, fontFamily: "'Inter', sans-serif" }}>
+      <div style={{ background: PALETTE[theme].bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: PALETTE[theme].inkSoft, fontFamily: "'Inter', sans-serif" }}>
         <style>{FONTS}</style>
         Caricamento…
       </div>
@@ -35,7 +80,7 @@ export default function App() {
   }
 
   if (!auth.utente) {
-    return <Login auth={auth} />;
+    return <Login auth={auth} theme={theme} />;
   }
 
   const c = PALETTE[theme];
@@ -100,7 +145,7 @@ export default function App() {
         {pagina === "budget" && <BudgetMensile theme={theme} />}
         {pagina === "abbonamenti" && <Abbonamenti theme={theme} />}
         {pagina === "patrimonio" && <Patrimonio theme={theme} />}
-        {pagina === "impostazioni" && <Impostazioni theme={theme} />}
+        {pagina === "impostazioni" && <Impostazioni theme={theme} preferenzaTema={preferenza} setPreferenzaTema={setPreferenza} auth={auth} />}
       </div>
     </div>
   );
