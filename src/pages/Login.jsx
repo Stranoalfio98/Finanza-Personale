@@ -2,8 +2,7 @@ import React, { useState } from "react";
 import { PALETTE, FONTS, inputStyle } from "../theme.js";
 import { validaAuth } from "../calc.js";
 
-export default function Login({ auth }) {
-  const [theme] = useState("light");
+export default function Login({ auth, theme = "light" }) {
   const [modalita, setModalita] = useState("accedi"); // "accedi" | "registrati"
   const [form, setForm] = useState({ email: "", password: "" });
   const [erroriForm, setErroriForm] = useState({});
