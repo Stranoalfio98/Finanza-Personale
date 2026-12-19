@@ -58,3 +58,11 @@ export const COLORI_CARTE = ["#1F4E8C", "#5B3F86", "#1E6B4F", "#2B2F36", "#A8452
 export function coloreConto(conto, indice = 0) {
   return conto?.colore || COLORI_CARTE[indice % COLORI_CARTE.length];
 }
+
+// Colori dei giudizi sulle spese dei Desideri (dal più voluto al rimpianto).
+export const COLORI_VALUTAZIONE = {
+  programmata: { light: "#23805A", dark: "#3FA673" },
+  ponderata: { light: "#2F6A9E", dark: "#5A95CF" },
+  impulsiva: { light: "#C08A1E", dark: "#E0AE45" },
+  rimpianta: { light: "#B0433A", dark: "#D96A52" },
+};
