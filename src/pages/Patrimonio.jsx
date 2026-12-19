@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { PALETTE, MACRO, inputStyle } from "../theme.js";
-import { patrimonioNetto, totaleObiettivi, collegaVersamentiAObiettivi, accumulatoObiettivo, statoVisibileObiettivo, progressoObiettivo, validaObiettivo, validaBuono, TIPI_PATRIMONIO, progressoVoce } from "../calc.js";
+import { patrimonioNetto, totaleObiettivi, conPatrimonio, MISURE_OBIETTIVO, collegaVersamentiAObiettivi, accumulatoObiettivo, statoVisibileObiettivo, progressoObiettivo, validaObiettivo, validaBuono, TIPI_PATRIMONIO, progressoVoce } from "../calc.js";
 import {
   saldoContiTotale,
   listaObiettivi,
@@ -77,7 +77,7 @@ export default function Patrimonio({ theme = "light" }) {
         </div>
       </div>
 
-      <SezioneObiettivi c={c} theme={theme} obiettivi={obiettivi} setErrore={setErrore} ricarica={carica} />
+      <SezioneObiettivi c={c} theme={theme} obiettivi={conPatrimonio(obiettivi, netto)} setErrore={setErrore} ricarica={carica} />
       <SezioneBuoni c={c} theme={theme} buoni={buoni} setBuoni={setBuoni} setErrore={setErrore} />
     </div>
   );
@@ -89,7 +89,7 @@ export default function Patrimonio({ theme = "light" }) {
 function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
   const [showArchivio, setShowArchivio] = useState(false);
   const [nuovoVisibile, setNuovoVisibile] = useState(false);
-  const [nuovo, setNuovo] = useState({ nome: "", target: "", iniziale: "" });
+  const [nuovo, setNuovo] = useState({ nome: "", target: "", iniziale: "", misura: "versamenti" });
   const [erroriNuovo, setErroriNuovo] = useState({});
   const [inCorso, setInCorso] = useState(false);
 
@@ -125,7 +125,7 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
     try {
       await creaObiettivo(nuovo);
       await ricarica();
-      setNuovo({ nome: "", target: "", iniziale: "" });
+      setNuovo({ nome: "", target: "", iniziale: "", misura: "versamenti" });
       setNuovoVisibile(false);
     } catch (err) {
       setErroriNuovo({ generico: err.message || "Non sono riuscito a creare l'obiettivo." });
@@ -202,10 +202,22 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
             {erroriNuovo.target && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{erroriNuovo.target}</div>}
           </div>
           <div>
+            <label style={{ fontSize: 11, color: c.inkSoft }}>Come si misura</label>
+            <select value={nuovo.misura} onChange={(e) => setNuovo({ ...nuovo, misura: e.target.value })} style={inputStyle(c, false)}>
+              {Object.entries(MISURE_OBIETTIVO).map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </div>
+          {nuovo.misura !== "patrimonio" && (
+          <div>
             <label style={{ fontSize: 11, color: c.inkSoft }}>Già accumulato (€, opzionale)</label>
             <input type="number" step="0.01" value={nuovo.iniziale} onChange={(e) => setNuovo({ ...nuovo, iniziale: e.target.value })} style={inputStyle(c, erroriNuovo.iniziale)} placeholder="0" />
             {erroriNuovo.iniziale && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{erroriNuovo.iniziale}</div>}
           </div>
+          )}
           <button onClick={creaNuovo} disabled={inCorso} style={{ background: c.gold, color: c.surface, borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 500 }}>
             {inCorso ? "…" : "Crea"}
           </button>
@@ -237,7 +249,7 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
                 <div style={{ width: `${pct}%`, height: "100%", background: stato === "Archiviato" ? MACRO.Risparmio[theme] : c.gold }} />
               </div>
               <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, minWidth: 130, textAlign: "right" }}>
-                €{accumulato.toLocaleString("it-IT")} / €{Number(o.target).toLocaleString("it-IT")}
+                €{Math.round(accumulato).toLocaleString("it-IT")} / €{Number(o.target).toLocaleString("it-IT")}
               </div>
             </div>
           );
@@ -254,7 +266,7 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
               </button>
             </div>
             <div style={{ fontSize: 12, color: c.inkSoft, marginBottom: 16 }}>
-              €{accumulatoObiettivo(aperto).toLocaleString("it-IT")} di €{Number(aperto.target).toLocaleString("it-IT")} · {statoVisibileObiettivo(aperto)}
+              €{Math.round(accumulatoObiettivo(aperto)).toLocaleString("it-IT")} di €{Number(aperto.target).toLocaleString("it-IT")} · {statoVisibileObiettivo(aperto)}
             </div>
 
             {modifica && (
@@ -269,6 +281,19 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
                   <input type="number" value={modifica.target} onChange={(e) => setModifica({ ...modifica, target: e.target.value })} style={inputStyle(c, erroriModifica.target)} />
                   {erroriModifica.target && <div style={{ fontSize: 11, color: ROSSO, marginTop: 3 }}>{erroriModifica.target}</div>}
                 </div>
+          <div>
+                  <label style={{ fontSize: 11, color: c.inkSoft }}>Come si misura</label>
+                  <select value={modifica.misura} onChange={(e) => setModifica({ ...modifica, misura: e.target.value })} style={inputStyle(c, false)}>
+                    {Object.entries(MISURE_OBIETTIVO).map(([k, l]) => (
+                      <option key={k} value={k}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {modifica.misura === "patrimonio" ? (
+                  <div style={{ fontSize: 11, color: c.inkSoft }}>Si riempie da solo con il patrimonio netto totale (conti + obiettivi a versamenti + libretto, buoni e trading). Non serve collegare transazioni.</div>
+                ) : (
                 <div>
                   <label style={{ fontSize: 11, color: c.inkSoft }}>Già accumulato prima di Bilancio (€)</label>
                   <input type="number" step="0.01" value={modifica.iniziale} onChange={(e) => setModifica({ ...modifica, iniziale: e.target.value })} style={inputStyle(c, erroriModifica.iniziale)} placeholder="0" />
@@ -277,6 +302,7 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
                     Quanto avevi già messo da parte nei mesi in cui non usavi il sito. Le transazioni collegate a questo obiettivo si sommano a questa cifra.
                   </div>
                 </div>
+                )}
                 {erroriModifica.generico && <div style={{ fontSize: 12, color: ROSSO }}>{erroriModifica.generico}</div>}
                 <div style={{ display: "flex", gap: 8 }}>
                   <button onClick={() => setModifica(null)} style={{ flex: 1, borderRadius: 8, padding: "8px 0", fontSize: 12, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
@@ -292,6 +318,12 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
               </div>
             )}
 
+            {aperto.misura === "patrimonio" ? (
+              <div style={{ fontSize: 12, color: c.inkSoft, background: c.bg, border: `1px solid ${c.line}`, borderRadius: 10, padding: "10px 12px", marginBottom: 20, lineHeight: 1.5 }}>
+                Questo obiettivo segue il <b style={{ color: c.ink }}>patrimonio netto totale</b>, oggi {euro(accumulatoObiettivo(aperto))}. Cresce e scende da solo con conti, obiettivi a versamenti, libretto, buoni e trading: non serve collegare transazioni.
+              </div>
+            ) : (
+            <>
             <div style={{ fontSize: 11, letterSpacing: 0.4, color: c.inkSoft, marginBottom: 8 }}>STORICO VERSAMENTI</div>
             <div style={{ display: "flex", flexDirection: "column", marginBottom: 20 }}>
               {aperto.storico.length === 0 && !(Number(aperto.iniziale) > 0) && <div style={{ fontSize: 12, color: c.inkSoft, padding: "6px 0" }}>Nessun versamento ancora — collegane uno da Transazioni.</div>}
@@ -308,17 +340,19 @@ function SezioneObiettivi({ c, theme, obiettivi, setErrore, ricarica }) {
                 </div>
               )}
             </div>
+            </>
+            )}
 
             {!modifica && !confermaElimina && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <button
                   onClick={() => {
-                    setModifica({ nome: aperto.nome, target: String(aperto.target), iniziale: Number(aperto.iniziale) > 0 ? String(aperto.iniziale) : "" });
+                    setModifica({ nome: aperto.nome, target: String(aperto.target), iniziale: Number(aperto.iniziale) > 0 ? String(aperto.iniziale) : "", misura: aperto.misura || "versamenti" });
                     setErroriModifica({});
                   }}
                   style={{ borderRadius: 8, padding: "9px 0", fontSize: 13, fontWeight: 500, background: c.gold, color: c.surface }}
                 >
-                  Modifica nome, target o già accumulato
+                  Modifica obiettivo
                 </button>
                 {statoVisibileObiettivo(aperto) !== "Archiviato" && (
                   <div style={{ display: "flex", gap: 8 }}>
