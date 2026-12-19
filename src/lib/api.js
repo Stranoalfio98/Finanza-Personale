@@ -358,7 +358,8 @@ export async function creaObiettivo(input) {
       nome: input.nome.trim(),
       target: Number(input.target),
       misura: input.misura || "versamenti",
-      iniziale: input.misura === "patrimonio" ? 0 : Number(input.iniziale) || 0,
+      conto_id: input.misura === "conto" ? input.conto_id : null,
+      iniziale: input.misura && input.misura !== "versamenti" ? 0 : Number(input.iniziale) || 0,
     })
     .select()
     .single();
@@ -373,7 +374,8 @@ export async function aggiornaObiettivo(id, input) {
       nome: input.nome.trim(),
       target: Number(input.target),
       misura: input.misura || "versamenti",
-      iniziale: input.misura === "patrimonio" ? 0 : Number(input.iniziale) || 0,
+      conto_id: input.misura === "conto" ? input.conto_id : null,
+      iniziale: input.misura && input.misura !== "versamenti" ? 0 : Number(input.iniziale) || 0,
     })
     .eq("id", id)
     .select()
@@ -470,4 +472,31 @@ export async function listaTransazioniRicorrenti() {
     .order("data", { ascending: false });
   if (error) throw error;
   return data;
+}
+
+/* ------------------------------------------------------------
+   ACCOUNT ED ESPORTAZIONE
+------------------------------------------------------------ */
+
+// Cambia la password di chi è collegato.
+export async function cambiaPassword(nuova) {
+  const { error } = await supabase.auth.updateUser({ password: nuova });
+  if (error) throw error;
+}
+
+// Tutto quello che serve per il CSV: transazioni, trasferimenti, conti.
+export async function datiEsportazione() {
+  const [tx, trasferimenti, conti] = await Promise.all([
+    supabase
+      .from("transazioni")
+      .select("data, descrizione, importo, conto_id, conti(nome), categorie(sottocategoria, macrocategoria)")
+      .order("data", { ascending: false })
+      .then(({ data, error }) => {
+        if (error) throw error;
+        return data;
+      }),
+    listaTrasferimenti(),
+    listaConti(),
+  ]);
+  return { transazioni: tx, trasferimenti, conti };
 }
