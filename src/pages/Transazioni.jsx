@@ -14,8 +14,6 @@ import {
   creaTrasferimento,
   aggiornaTrasferimento,
   eliminaTrasferimento,
-  riepilogoAnno,
-  eliminaAnno,
 } from "../lib/api.js";
 
 const OGGI = () => new Date().toISOString().slice(0, 10);
@@ -59,7 +57,7 @@ export default function Transazioni({ theme = "light" }) {
       setConti(c1);
       setTrasferimenti(tr1);
       setCategorie(c2);
-      setObiettivi(o1.filter((o) => o.stato !== "Archiviato" && o.misura !== "patrimonio"));
+      setObiettivi(o1.filter((o) => o.stato !== "Archiviato" && (!o.misura || o.misura === "versamenti")));
       setTransazioni(t1);
       setForm((f) => ({ ...f, conto_id: f.conto_id || c1[0]?.id || "", categoria_id: f.categoria_id || c2[0]?.id || "" }));
     } catch (err) {
@@ -359,7 +357,7 @@ export default function Transazioni({ theme = "light" }) {
                     {MACRO[t.categorie?.macrocategoria]?.emoji} {t.categorie?.sottocategoria}
                   </span>
                 </td>
-                <td style={{ padding: "10px 16px", textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: t.importo < 0 ? c.ink : MACRO.Risparmio.light }}>
+                <td style={{ padding: "10px 16px", textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: t.importo < 0 ? c.ink : MACRO.Risparmio[theme] }}>
                   {t.importo < 0 ? "-" : "+"}€{Math.abs(t.importo).toFixed(2)}
                 </td>
               </tr>
@@ -368,8 +366,6 @@ export default function Transazioni({ theme = "light" }) {
           </tbody>
         </table>
       </div>
-
-      <ZonaEliminaAnno c={c} onEliminato={caricaTutto} />
 
       {trasfAperto && (
         <ModaleTrasferimento
@@ -663,145 +659,6 @@ function ModaleTrasferimento({ c, conti, trasferimento, onChiudi, onAggiornato, 
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-/* ---------------------------------------------------------------
-   ELIMINA LE TRANSAZIONI DI UN ANNO
-   Conferma con due clic. Di default sposta i versamenti agli
-   obiettivi nel loro "già accumulato", così non si perdono.
-----------------------------------------------------------------*/
-function ZonaEliminaAnno({ c, onEliminato }) {
-  const annoCorrente = new Date().getFullYear();
-  const anni = [annoCorrente, annoCorrente - 1, annoCorrente - 2];
-  const [aperto, setAperto] = useState(false);
-  const [anno, setAnno] = useState(annoCorrente);
-  const [info, setInfo] = useState(null);
-  const [errore, setErrore] = useState(null);
-  const [sposta, setSposta] = useState(true);
-  const [passo, setPasso] = useState(0);
-  const [inCorso, setInCorso] = useState(false);
-  const [fatto, setFatto] = useState(null);
-
-  useEffect(() => {
-    if (!aperto) return;
-    let attivo = true;
-    setInfo(null);
-    setPasso(0);
-    setErrore(null);
-    riepilogoAnno(anno)
-      .then((r) => attivo && setInfo(r))
-      .catch((err) => attivo && setErrore(err.message || "Non riesco a contare le transazioni."));
-    return () => {
-      attivo = false;
-    };
-  }, [aperto, anno]);
-
-  async function elimina() {
-    if (passo === 0) {
-      setPasso(1);
-      return;
-    }
-    setInCorso(true);
-    try {
-      const r = await eliminaAnno(anno, sposta && info?.versamenti > 0);
-      setFatto(`Eliminate ${r.transazioni} transazioni e ${r.trasferimenti} trasferimenti del ${anno}.`);
-      setAperto(false);
-      onEliminato();
-    } catch (err) {
-      setErrore(err.message || "Non sono riuscito a eliminare. Hai eseguito il passo 8 su Supabase?");
-    } finally {
-      setInCorso(false);
-    }
-  }
-
-  const totale = info ? info.transazioni + info.trasferimenti : 0;
-  const rosso = "#A6403A";
-
-  return (
-    <div style={{ border: `1px solid ${rosso}`, borderRadius: 16, padding: "16px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-      <div style={{ maxWidth: "60ch" }}>
-        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, color: rosso }}>Elimina le transazioni di un anno</div>
-        <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 4 }}>Per ripartire da zero con un anno registrato male. Restano conti, categorie, obiettivi e Patrimonio. Non si può annullare.</div>
-        {fatto && <div style={{ fontSize: 12, color: MACRO.Risparmio.light, marginTop: 6 }}>{fatto} Ricordati di aggiornare il saldo iniziale dei conti in Impostazioni.</div>}
-      </div>
-      <button onClick={() => { setAperto(true); setFatto(null); }} style={{ border: `1px solid ${rosso}`, color: rosso, borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, background: "transparent" }}>
-        Elimina un anno…
-      </button>
-
-      {aperto && (
-        <div onClick={() => !inCorso && setAperto(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16 }}>
-          <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} style={{ background: c.surfaceRaised, border: `1px solid ${c.line}`, borderRadius: 16, width: "min(460px, 100%)", maxHeight: "90vh", overflowY: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-            <div style={{ fontFamily: "'Fraunces', serif", fontSize: 18 }}>Eliminare tutte le transazioni di un anno?</div>
-            <Campo label="Anno">
-              <select value={anno} onChange={(e) => setAnno(Number(e.target.value))} style={inputStyle(c, false)}>
-                {anni.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </Campo>
-
-            <div style={{ background: c.surface, border: `1px solid ${c.line}`, borderRadius: 10, padding: "10px 12px", fontSize: 13, display: "grid", gap: 6 }}>
-              {!info && !errore && <span style={{ color: c.inkSoft }}>Conto le transazioni…</span>}
-              {info && (
-                <>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>Transazioni del {anno}</span>
-                    <b>{info.transazioni}</b>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>Trasferimenti del {anno}</span>
-                    <b>{info.trasferimenti}</b>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>Di cui versamenti agli obiettivi</span>
-                    <b>
-                      {info.versamenti} · €{info.totaleVersamenti.toFixed(2)}
-                    </b>
-                  </div>
-                </>
-              )}
-            </div>
-
-            {info?.versamenti > 0 && (
-              <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 13, lineHeight: 1.5, cursor: "pointer" }}>
-                <input type="checkbox" checked={sposta} onChange={(e) => setSposta(e.target.checked)} style={{ width: 18, height: 18, marginTop: 2, accentColor: c.gold }} />
-                <span>
-                  Sposta i €{info.totaleVersamenti.toFixed(2)} versati agli obiettivi nel loro "già accumulato", così gli obiettivi non perdono soldi (consigliato).
-                </span>
-              </label>
-            )}
-
-            {passo === 1 && <div style={{ fontSize: 13, color: rosso, background: "#A6403A15", borderRadius: 8, padding: "8px 10px" }}>Sei sicuro? Le transazioni eliminate non si possono recuperare.</div>}
-            {errore && <div style={{ fontSize: 12, color: rosso }}>{errore}</div>}
-
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
-              <button onClick={() => setAperto(false)} disabled={inCorso} style={{ borderRadius: 8, padding: "9px 14px", fontSize: 13, border: `1px solid ${c.line}`, background: "transparent", color: c.ink }}>
-                Annulla
-              </button>
-              <button
-                onClick={elimina}
-                disabled={!info || totale === 0 || inCorso}
-                style={{
-                  borderRadius: 8,
-                  padding: "9px 14px",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  border: `1px solid ${rosso}`,
-                  background: passo === 1 ? rosso : "transparent",
-                  color: passo === 1 ? "#fff" : rosso,
-                  opacity: !info || totale === 0 || inCorso ? 0.5 : 1,
-                }}
-              >
-                {inCorso ? "Elimino…" : !info ? "…" : totale === 0 ? "Niente da eliminare" : passo === 0 ? `Elimina ${totale} movimenti` : "Sì, elimina definitivamente"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
