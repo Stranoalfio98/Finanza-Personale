@@ -240,6 +240,7 @@ export async function creaTransazione(input) {
     frequenza: input.ricorrente ? input.frequenza : null,
     stato_abbonamento: statoAbbonamento,
     obiettivo_id: input.obiettivo_id || null,
+    valutazione: input.valutazione || null,
   };
   const { data, error } = await supabase.from("transazioni").insert(riga).select(SELECT_TRANSAZIONE).single();
   if (error) throw error;
@@ -267,6 +268,7 @@ export async function aggiornaTransazione(id, input) {
       frequenza: input.ricorrente ? input.frequenza : null,
       stato_abbonamento: statoAbbonamento,
       obiettivo_id: input.obiettivo_id || null,
+      valutazione: input.valutazione || null,
     })
     .eq("id", id)
     .select(SELECT_TRANSAZIONE)
@@ -283,17 +285,23 @@ export async function eliminaTransazione(id) {
 // Versione leggera per il Budget mensile: solo i campi che servono
 // per aggregare per mese, non l'intera riga con tutti i join.
 export async function listaTransazioniPerBudget() {
-  const { data, error } = await supabase.from("transazioni").select("data, importo, categorie(macrocategoria)").order("data", { ascending: true });
+  const { data, error } = await supabase.from("transazioni").select("id, data, created_at, descrizione, importo, valutazione, categorie(sottocategoria, macrocategoria)").order("data", { ascending: true });
   if (error) throw error;
   return data;
 }
 
 // Per la Dashboard: tutte le transazioni con i campi che servono a
 // saldo, budget del mese, categorie e ultime transazioni.
+/** Cambia solo il giudizio di una spesa dei Desideri (null = da valutare). */
+export async function aggiornaValutazione(id, valutazione) {
+  const { error } = await supabase.from("transazioni").update({ valutazione: valutazione || null }).eq("id", id);
+  if (error) throw error;
+}
+
 export async function listaTransazioniDashboard() {
   const { data, error } = await supabase
     .from("transazioni")
-    .select("id, data, created_at, descrizione, importo, conto_id, obiettivo_id, conti(nome), categorie(sottocategoria, macrocategoria)")
+    .select("id, data, created_at, descrizione, importo, conto_id, obiettivo_id, valutazione, conti(nome), categorie(sottocategoria, macrocategoria)")
     .order("data", { ascending: false })
     .order("created_at", { ascending: false });
   if (error) throw error;
