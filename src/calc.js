@@ -218,6 +218,9 @@ export function accumulatoObiettivo(obiettivo) {
   // Obiettivo che misura il patrimonio totale: vale quanto il patrimonio
   // di oggi (messo in `patrimonio_attuale` da conPatrimonio).
   if (obiettivo.misura === "patrimonio") return Math.max(0, Number(obiettivo.patrimonio_attuale) || 0);
+  // Obiettivo che segue il saldo di un conto (es. il pocket): vale quanto
+  // quel saldo (messo in `saldo_conto` da conSaldiConti).
+  if (obiettivo.misura === "conto") return Math.max(0, Number(obiettivo.saldo_conto) || 0);
   // `iniziale` = quanto avevi già accumulato prima di registrarlo in
   // Bilancio (es. versamenti dei mesi passati): si somma ai versamenti.
   const iniziale = Math.max(0, Number(obiettivo.iniziale) || 0);
@@ -278,13 +281,29 @@ export function patrimonioNetto(saldoConti, buoni, obiettivi = []) {
   return Number(saldoConti) + totBuoni + totaleObiettivi(obiettivi);
 }
 
+/** L'obiettivo si riempie con i versamenti collegati (il tipo "classico"). */
+export const aVersamenti = (o) => !o.misura || o.misura === "versamenti";
+
 /**
  * Somma di quanto accumulato negli obiettivi (anche archiviati) che si
- * riempiono con i versamenti. Quelli che misurano il patrimonio totale
- * NON si sommano: sono solo traguardi, i loro soldi sono già contati.
+ * riempiono con i versamenti. Quelli che seguono il patrimonio totale o
+ * il saldo di un conto NON si sommano: i loro soldi sono già contati
+ * (nei conti o nel totale), altrimenti si conterebbero due volte.
  */
 export function totaleObiettivi(obiettivi = []) {
-  return obiettivi.filter((o) => o.misura !== "patrimonio").reduce((s, o) => s + accumulatoObiettivo(o), 0);
+  return obiettivi.filter(aVersamenti).reduce((s, o) => s + accumulatoObiettivo(o), 0);
+}
+
+/** Dà agli obiettivi "saldo di un conto" il saldo attuale del loro conto. */
+export function conSaldiConti(obiettivi = [], saldi = []) {
+  return obiettivi.map((o) => (o.misura === "conto" ? { ...o, saldo_conto: saldi.find((c) => c.id === o.conto_id)?.saldo ?? 0 } : o));
+}
+
+/** Tappe del patrimonio (dalla più piccola) e la prossima ancora da raggiungere. */
+export function tappePatrimonio(obiettivi = [], patrimonio = 0) {
+  const tappe = obiettivi.filter((o) => o.misura === "patrimonio").sort((a, b) => Number(a.target) - Number(b.target));
+  const prossima = tappe.find((t) => Number(t.target) > patrimonio) || null;
+  return { tappe, prossima, mancante: prossima ? Number(prossima.target) - patrimonio : 0 };
 }
 
 /** Dà agli obiettivi "patrimonio totale" il valore del patrimonio di oggi. */
@@ -294,6 +313,7 @@ export function conPatrimonio(obiettivi = [], patrimonio = 0) {
 
 export const MISURE_OBIETTIVO = {
   versamenti: "Con i versamenti collegati",
+  conto: "Il saldo di un conto",
   patrimonio: "Il patrimonio totale",
 };
 
@@ -324,6 +344,9 @@ export function validaObiettivo(form) {
   }
   if (form.misura && !(form.misura in MISURE_OBIETTIVO)) {
     errori.misura = "Scegli come si misura l'obiettivo";
+  }
+  if (form.misura === "conto" && !form.conto_id) {
+    errori.conto_id = "Scegli il conto da seguire";
   }
   // già accumulato: facoltativo, ma non negativo
   if (form.iniziale !== undefined && form.iniziale !== null && form.iniziale !== "") {
@@ -637,4 +660,36 @@ export function validaSaldoIniziale(form) {
     errori.data_saldo_iniziale = "Scegli la data a cui si riferisce il saldo";
   }
   return errori;
+}
+
+/* ------------------------------------------------------------------
+   ESPORTAZIONE CSV (per Excel in italiano: separatore ";" e virgola
+   decimale)
+------------------------------------------------------------------ */
+
+function cellaCsv(v) {
+  const s = v == null ? "" : String(v);
+  return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+const importoCsv = (n) => (Number(n) || 0).toFixed(2).replace(".", ",");
+
+/**
+ * Transazioni e trasferimenti in un unico CSV, dal più recente.
+ * Colonne: Data;Tipo;Conto;Verso conto;Descrizione;Categoria;Macrocategoria;Importo
+ */
+export function csvMovimenti(transazioni = [], trasferimenti = [], conti = []) {
+  const nome = (id) => conti.find((c) => c.id === id)?.nome || "";
+  const righe = [
+    ...transazioni.map((t) => ({
+      data: t.data,
+      celle: [t.data, "Transazione", t.conti?.nome || nome(t.conto_id), "", t.descrizione, t.categorie?.sottocategoria || "", t.categorie?.macrocategoria || "", importoCsv(t.importo)],
+    })),
+    ...trasferimenti.map((tr) => ({
+      data: tr.data,
+      celle: [tr.data, "Trasferimento", nome(tr.da_conto_id), nome(tr.a_conto_id), tr.nota || "", "", "", importoCsv(tr.importo)],
+    })),
+  ].sort((a, b) => String(b.data).localeCompare(String(a.data)));
+  const intestazione = ["Data", "Tipo", "Conto", "Verso conto", "Descrizione", "Categoria", "Macrocategoria", "Importo"];
+  return [intestazione, ...righe.map((r) => r.celle)].map((r) => r.map(cellaCsv).join(";")).join("\r\n");
 }
