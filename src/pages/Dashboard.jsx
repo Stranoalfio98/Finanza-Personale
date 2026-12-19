@@ -28,7 +28,8 @@ import {
   serieAnno,
   anniDisponibili,
   riepilogoValutazioni,
-  valutazioniPerMese,
+  valutazioniPerChiavi,
+  chiaviAnno,
   VALUTAZIONI,
 } from "../calc.js";
 import { coloreConto } from "../theme.js";
@@ -72,7 +73,9 @@ export default function Dashboard({ theme = "light" }) {
   const [dati, setDati] = useState(null);
   const [vistaGrafico, setVistaGrafico] = useState("anno"); // "anno" | "12"
   const [annoGrafico, setAnnoGrafico] = useState(new Date().getFullYear());
-  const [periodoVal, setPeriodoVal] = useState("mese"); // "mese" | "anno"
+  const [vistaVal, setVistaVal] = useState("anno"); // "anno" | "12"
+  const [annoVal, setAnnoVal] = useState(new Date().getFullYear());
+  const [meseVal, setMeseVal] = useState(null); // un mese scelto toccando la sua barra
   const [mostraConti, setMostraConti] = useState(false);
   const [contoAperto, setContoAperto] = useState(null);
 
@@ -186,10 +189,19 @@ export default function Dashboard({ theme = "light" }) {
 
   const ultime = transazioni.slice(0, 5);
 
-  // Valutazione delle spese nei Desideri (mese in corso o anno in corso)
+  // Valutazione delle spese nei Desideri: stesso periodo del grafico
+  // entrate e uscite (un anno solare o gli ultimi 12 mesi); toccando una
+  // barra si guarda solo quel mese.
   const annoOggi = oggi.getFullYear();
-  const val = riepilogoValutazioni(transazioni, periodoVal === "mese" ? { mese: chiaveOggi } : { anno: annoOggi });
-  const valMesi = valutazioniPerMese(transazioni, annoOggi);
+  const chiaviVal = vistaVal === "anno" ? chiaviAnno(annoVal) : chiavi12;
+  const valMesi = valutazioniPerChiavi(transazioni, chiaviVal).map((m) => ({ ...m, futuro: m.chiave > chiaveOggi }));
+  const meseValido = meseVal && chiaviVal.includes(meseVal) ? meseVal : null;
+  const val = riepilogoValutazioni(transazioni, meseValido ? { mese: meseValido } : { chiavi: chiaviVal.filter((k) => k <= chiaveOggi) });
+  const nomePeriodoVal = meseValido
+    ? `a ${etichettaMese(meseValido).toLowerCase()}`
+    : vistaVal === "anno"
+    ? `nel ${annoVal}`
+    : "negli ultimi 12 mesi";
   const colVal = Object.fromEntries(VALUTAZIONI.map((v) => [v.chiave, COLORI_VALUTAZIONE[v.chiave][theme]]));
 
   const vars = {
@@ -512,19 +524,34 @@ export default function Dashboard({ theme = "light" }) {
               <h2>Come hai speso nei Desideri</h2>
               <div className="db-small">Non quanto, ma come: quanto era voluto e quanto d'impulso o rimpianto.</div>
             </div>
-            <div className="db-seg" role="group" aria-label="Periodo">
-              {[
-                ["mese", nomeMese],
-                ["anno", String(annoOggi)],
-              ].map(([k, l]) => (
-                <button key={k} type="button" aria-pressed={periodoVal === k} onClick={() => setPeriodoVal(k)}>
-                  {l}
-                </button>
-              ))}
-            </div>
+            <SceltaPeriodo
+              vista={vistaVal}
+              setVista={(v) => {
+                setVistaVal(v);
+                setMeseVal(null);
+              }}
+              anno={annoVal}
+              setAnno={(a) => {
+                setAnnoVal(a);
+                setMeseVal(null);
+              }}
+              annoMin={annoMin}
+              annoMax={annoOggi}
+            />
           </div>
-          {val.numero === 0 ? (
-            <div className="db-small">Nessuna spesa nei Desideri {periodoVal === "mese" ? `a ${nomeMeseMin}` : `nel ${annoOggi}`}.</div>
+          {meseValido && (
+            <div className="db-row-wrap">
+              <span className="db-val-focus">
+                {etichettaMese(meseValido)}
+                <button type="button" aria-label="Torna a tutto il periodo" onClick={() => setMeseVal(null)}>
+                  ×
+                </button>
+              </span>
+              <span className="db-small">tocca di nuovo la barra, o la ×, per tornare {vistaVal === "anno" ? `a tutto il ${annoVal}` : "agli ultimi 12 mesi"}</span>
+            </div>
+          )}
+          {val.numero === 0 && valMesi.every((m) => VALUTAZIONI.every((v) => m[v.chiave] === 0) && m.daValutare === 0) ? (
+            <div className="db-small">Nessuna spesa nei Desideri {nomePeriodoVal}.</div>
           ) : (
             <>
               <div className="db-val-hero">
@@ -533,10 +560,12 @@ export default function Dashboard({ theme = "light" }) {
                     <>
                       <div className="db-val-big">{euro(val.malSpeso)}</div>
                       <div className="db-val-lead">
-                        spesi d'impulso o per cose rimpiante {periodoVal === "mese" ? `a ${nomeMeseMin}` : `nel ${annoOggi}`}: il <b>{val.percentualeMalSpeso}%</b> dei desideri valutati ({euro(val.totale)} in tutto
+                        spesi d'impulso o per cose rimpiante {nomePeriodoVal}: il <b>{val.percentualeMalSpeso}%</b> dei desideri valutati ({euro(val.totale)} in tutto
                         {val.per.daValutare > 0 ? `, di cui ${euro(val.per.daValutare)} ancora da valutare` : ""}).
                       </div>
                     </>
+                  ) : val.numero === 0 ? (
+                    <div className="db-val-lead">Nessuna spesa nei Desideri {nomePeriodoVal}.</div>
                   ) : (
                     <div className="db-val-lead">
                       Hai {val.numero} {val.numero === 1 ? "spesa" : "spese"} nei Desideri ({euro(val.totale)}) ancora senza giudizio. Valutale in <b>Budget mensile</b>, o quando le inserisci in Transazioni.
@@ -563,8 +592,8 @@ export default function Dashboard({ theme = "light" }) {
               </div>
               <div className="db-val-cols">
                 <div>
-                  <h3 className="db-val-sub">Mese per mese · {annoOggi}</h3>
-                  <BarreValutazioni mesi={valMesi} colori={colVal} chiaveOggi={chiaveOggi} />
+                  <h3 className="db-val-sub">Mese per mese · {vistaVal === "anno" ? annoVal : "ultimi 12 mesi"}</h3>
+                  <BarreValutazioni mesi={valMesi} colori={colVal} chiaveOggi={chiaveOggi} scelto={meseValido} onScegli={(k) => setMeseVal(meseValido === k ? null : k)} conAnno={vistaVal === "12"} />
                 </div>
                 <div>
                   <h3 className="db-val-sub">Dove succede di più</h3>
@@ -593,7 +622,7 @@ export default function Dashboard({ theme = "light" }) {
               </div>
               {val.categorie.length > 0 && (
                 <div className="db-val-tip">
-                  Un viaggio e un acquisto d'impulso sono entrambi Desideri, ma valgono in modo diverso. Il punto debole {periodoVal === "mese" ? "del mese" : "dell'anno"} è <b>{val.categorie[0].nome}</b>: {euro(val.categorie[0].malSpeso, 0)} spesi senza pensarci o rimpianti. Non serve rinunciare ai desideri, solo a quelli che non rifaresti.
+                  Un viaggio e un acquisto d'impulso sono entrambi Desideri, ma valgono in modo diverso. Il punto debole {meseValido ? "del mese" : vistaVal === "anno" ? `del ${annoVal}` : "degli ultimi 12 mesi"} è <b>{val.categorie[0].nome}</b>: {euro(val.categorie[0].malSpeso, 0)} spesi senza pensarci o rimpianti. Non serve rinunciare ai desideri, solo a quelli che non rifaresti.
                 </div>
               )}
             </>
@@ -604,29 +633,7 @@ export default function Dashboard({ theme = "light" }) {
         <section className="db-card db-trend">
           <div className="db-h">
             <h2>Entrate e uscite</h2>
-            <div className="db-trend-ctl">
-              {vistaGrafico === "anno" && (
-                <div className="db-year" role="group" aria-label="Anno">
-                  <button type="button" aria-label="Anno precedente" disabled={annoGrafico <= annoMin} onClick={() => setAnnoGrafico(annoGrafico - 1)}>
-                    ‹
-                  </button>
-                  <span aria-live="polite">{annoGrafico}</span>
-                  <button type="button" aria-label="Anno successivo" disabled={annoGrafico >= annoOggi} onClick={() => setAnnoGrafico(annoGrafico + 1)}>
-                    ›
-                  </button>
-                </div>
-              )}
-              <div className="db-seg" role="group" aria-label="Periodo">
-                {[
-                  ["anno", "Anno"],
-                  ["12", "Ultimi 12 mesi"],
-                ].map(([k, l]) => (
-                  <button key={k} type="button" aria-pressed={vistaGrafico === k} onClick={() => setVistaGrafico(k)}>
-                    {l}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <SceltaPeriodo vista={vistaGrafico} setVista={setVistaGrafico} anno={annoGrafico} setAnno={setAnnoGrafico} annoMin={annoMin} annoMax={annoOggi} />
           </div>
           <div className="db-tot">
             {[
@@ -815,22 +822,79 @@ function media(valori) {
 }
 
 // Barre impilate per mese: i giudizi sulle spese dei Desideri.
-function BarreValutazioni({ mesi, colori, chiaveOggi }) {
+// Ogni barra è un pulsante: toccandola si guarda solo quel mese.
+function BarreValutazioni({ mesi, colori, chiaveOggi, scelto, onScegli, conAnno }) {
   const tot = (m) => VALUTAZIONI.reduce((s, v) => s + m[v.chiave], 0) + m.daValutare;
   const max = Math.max(1, ...mesi.map(tot));
+  const etichetta = (m) => `${m.mese.slice(0, 3)}${conAnno && m.chiave.endsWith("-01") ? ` ’${m.chiave.slice(2, 4)}` : ""}`;
   return (
     <div>
       <div className="db-vbars">
         {mesi.map((m) => (
-          <div key={m.chiave} className={`col${m.chiave === chiaveOggi ? " cur" : ""}`} title={`${m.mese}: ${euro(tot(m), 0)}`}>
+          <button
+            key={m.chiave}
+            type="button"
+            className={`col${m.chiave === chiaveOggi ? " cur" : ""}${scelto && scelto !== m.chiave ? " dim" : ""}${scelto === m.chiave ? " sel" : ""}`}
+            disabled={m.futuro || tot(m) === 0}
+            aria-pressed={scelto === m.chiave}
+            aria-label={`${m.mese}: ${euro(tot(m), 0)} nei Desideri`}
+            title={`${m.mese}: ${euro(tot(m), 0)}`}
+            onClick={() => onScegli(m.chiave)}
+          >
             {m.daValutare > 0 && <span style={{ height: `${(m.daValutare / max) * 100}%`, background: "var(--line)" }} />}
             {[...VALUTAZIONI].reverse().map((v) => (m[v.chiave] > 0 ? <span key={v.chiave} style={{ height: `${(m[v.chiave] / max) * 100}%`, background: colori[v.chiave] }} /> : null))}
-          </div>
+          </button>
         ))}
       </div>
       <div className="db-vbars-l">
         {mesi.map((m) => (
-          <span key={m.chiave}>{m.mese.slice(0, 3)}</span>
+          <span key={m.chiave} className={scelto === m.chiave ? "sel" : ""}>
+            {etichetta(m)}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Scelta del periodo, uguale per "Entrate e uscite" e "Come hai speso nei
+// Desideri": un anno solare (con le frecce per gli anni passati) o gli
+// ultimi 12 mesi. Le frecce si fermano al primo anno con transazioni e
+// all'anno in corso.
+function SceltaPeriodo({ vista, setVista, anno, setAnno, annoMin, annoMax }) {
+  return (
+    <div className="db-trend-ctl">
+      {vista === "anno" && (
+        <div className="db-year" role="group" aria-label="Anno">
+          <button
+            type="button"
+            aria-label="Anno precedente"
+            title={anno <= annoMin ? `Nessuna transazione prima del ${annoMin}` : `Vai al ${anno - 1}`}
+            disabled={anno <= annoMin}
+            onClick={() => setAnno(anno - 1)}
+          >
+            ‹
+          </button>
+          <span aria-live="polite">{anno}</span>
+          <button
+            type="button"
+            aria-label="Anno successivo"
+            title={anno >= annoMax ? `Il ${anno + 1} non è ancora iniziato` : `Vai al ${anno + 1}`}
+            disabled={anno >= annoMax}
+            onClick={() => setAnno(anno + 1)}
+          >
+            ›
+          </button>
+        </div>
+      )}
+      <div className="db-seg" role="group" aria-label="Periodo">
+        {[
+          ["anno", "Anno"],
+          ["12", "Ultimi 12 mesi"],
+        ].map(([k, l]) => (
+          <button key={k} type="button" aria-pressed={vista === k} onClick={() => setVista(k)}>
+            {l}
+          </button>
         ))}
       </div>
     </div>
@@ -1248,8 +1312,17 @@ const CSS = `
 .db-val-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 @media (max-width: 760px) { .db-val-cols { grid-template-columns: minmax(0, 1fr); } }
 .db-val-sub { font-family: 'Fraunces', serif; font-weight: 500; font-size: 15px; margin: 0 0 10px; }
-.db-vbars { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; align-items: end; height: 120px; }
-.db-vbars .col { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 1px; border-radius: 3px 3px 0 0; overflow: hidden; }
+.db-vbars { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; align-items: end; height: 140px; }
+.db-vbars .col { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 1px; border-radius: 3px 3px 0 0; overflow: hidden; padding: 0; border: 0; background: none; transition: opacity .15s; }
+.db-vbars .col:not(:disabled):hover { opacity: .8; }
+.db-vbars .col:disabled { cursor: default; }
+.db-vbars .col.dim { opacity: .35; }
+.db-vbars .col.sel { box-shadow: 0 0 0 2px var(--gold); }
+.db-vbars .col:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.db-vbars-l .sel { color: var(--ink); font-weight: 600; }
+.db-val-focus { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 12px; min-height: 32px; border-radius: 20px; background: var(--gold-soft); border: 1px solid var(--gold); font-size: 13px; font-weight: 600; }
+.db-val-focus button { width: 26px; height: 26px; border-radius: 50%; font-size: 16px; color: var(--ink-soft); }
+.db-val-focus button:hover { background: var(--gold-soft); color: var(--ink); }
 .db-vbars .col span { display: block; flex: none; }
 .db-vbars-l { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; font-size: 11px; color: var(--ink-mute); text-align: center; margin-top: 4px; }
 .db-val-tip { font-size: 13px; color: var(--ink-soft); line-height: 1.5; background: var(--gold-soft); border-radius: 12px; padding: 12px 14px; }
