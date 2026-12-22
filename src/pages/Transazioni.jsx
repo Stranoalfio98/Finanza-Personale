@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { PALETTE, MACRO, inputStyle, COLORI_VALUTAZIONE } from "../theme.js";
 import { validaTransazione, validaTrasferimento, MESI_CICLO, valutazioneDaSalvare, VALUTAZIONI } from "../calc.js";
 import SceltaValutazione from "../components/SceltaValutazione.jsx";
+import Info from "../components/Info.jsx";
 import {
   listaConti,
   creaConto,
@@ -229,7 +230,7 @@ export default function Transazioni({ theme = "light" }) {
               <Campo label="Descrizione" errore={erroriForm.descr}>
                 <input value={form.descrizione} onChange={(e) => setForm({ ...form, descrizione: e.target.value })} style={inputStyle(c, erroriForm.descr)} placeholder="es. Spesa supermercato" />
               </Campo>
-              <Campo label="Conto">
+              <Campo label={<>Conto<Info theme={theme} etichetta="Quale conto scegliere">{TESTO_CONTO}</Info></>}>
                 <select value={form.conto_id} onChange={(e) => setForm({ ...form, conto_id: e.target.value })} style={inputStyle(c, false)}>
                   {conti.map((cn) => (
                     <option key={cn.id} value={cn.id}>
@@ -416,7 +417,7 @@ export default function Transazioni({ theme = "light" }) {
               <Campo label="Descrizione" errore={erroriModifica.descr}>
                 <input value={formModifica.descrizione} onChange={(e) => setFormModifica({ ...formModifica, descrizione: e.target.value })} style={inputStyle(c, erroriModifica.descr)} />
               </Campo>
-              <Campo label="Conto">
+              <Campo label={<>Conto<Info theme={theme} etichetta="Quale conto scegliere">{TESTO_CONTO}</Info></>}>
                 <select value={formModifica.conto_id} onChange={(e) => setFormModifica({ ...formModifica, conto_id: e.target.value })} style={inputStyle(c, false)}>
                   {conti.map((cn) => (
                     <option key={cn.id} value={cn.id}>
@@ -515,10 +516,21 @@ function BloccoValutazione({ c, theme, valore, onChange }) {
   );
 }
 
+// Spiegazione del campo "Conto" (la "i" accanto all'etichetta)
+const TESTO_CONTO = (
+  <>
+    Il conto <b>da cui escono</b> i soldi (o su cui entrano).
+    <br />
+    Esempio PAC: i 300 € escono da PostePay → conto <b>PostePay</b>, categoria PAC, obiettivo PAC. Non Trade Republic: lì c'è solo la liquidità.
+    <br />
+    Per spostare soldi tra due conti tuoi usa <b>Trasferimento</b>.
+  </>
+);
+
 function Campo({ label, errore, children }) {
   return (
     <div>
-      <label style={{ fontSize: 11, color: "#8890" }}>{label}</label>
+      <label style={{ fontSize: 11, color: "#8A919C", display: "inline-flex", alignItems: "center" }}>{label}</label>
       {children}
       {errore && <div style={{ fontSize: 11, color: "#A6403A", marginTop: 3 }}>{errore}</div>}
     </div>
