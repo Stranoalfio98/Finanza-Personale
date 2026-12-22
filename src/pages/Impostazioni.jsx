@@ -17,6 +17,7 @@ import {
   riepilogoAnno,
   eliminaAnno,
 } from "../lib/api.js";
+import Info from "../components/Info.jsx";
 
 /* ---------------------------------------------------------------
    IMPOSTAZIONI
@@ -96,7 +97,7 @@ export default function Impostazioni({ theme = "light", preferenzaTema = "auto",
         <div className="im-panel">
           {sezione === "account" && <SezioneAccount auth={auth} setErrore={setErrore} />}
           {sezione === "aspetto" && <SezioneAspetto preferenza={preferenzaTema} setPreferenza={setPreferenzaTema} />}
-          {sezione === "conti" && <SezioneConti setErrore={setErrore} />}
+          {sezione === "conti" && <SezioneConti setErrore={setErrore} theme={theme} />}
           {sezione === "categorie" && <SezioneCategorie setErrore={setErrore} />}
           {sezione === "budget" && <SezioneBudget setErrore={setErrore} />}
           {sezione === "dati" && <SezioneDati setErrore={setErrore} />}
@@ -263,7 +264,7 @@ function SezioneAspetto({ preferenza, setPreferenza }) {
 }
 
 /* ---------------- CONTI ---------------- */
-function SezioneConti({ setErrore }) {
+function SezioneConti({ setErrore, theme }) {
   const [conti, setConti] = useState(null);
   const [movimenti, setMovimenti] = useState({ transazioni: [], trasferimenti: [] });
   const [aperto, setAperto] = useState(null);
@@ -327,6 +328,7 @@ function SezioneConti({ setErrore }) {
               setAperto(null);
             }}
             setErrore={setErrore}
+            theme={theme}
           />
         ))}
         <div className="im-add">
@@ -344,7 +346,7 @@ function SezioneConti({ setErrore }) {
   );
 }
 
-function RigaConto({ conto, aperto, onApri, onSalvato, onEliminato, setErrore }) {
+function RigaConto({ conto, aperto, onApri, onSalvato, onEliminato, setErrore, theme }) {
   const iniziali = () => ({
     saldo_iniziale: conto.saldo_iniziale != null ? String(Number(conto.saldo_iniziale)) : "0",
     data_saldo_iniziale: conto.data_saldo_iniziale || "",
@@ -412,8 +414,15 @@ function RigaConto({ conto, aperto, onApri, onSalvato, onEliminato, setErrore })
       {aperto && (
         <div className="im-ab">
           <div className="im-g3">
-            <label className="im-f">
-              Saldo iniziale (€)
+            <label className="im-f" htmlFor={`im-ini-${conto.id}`}>
+              <span style={{ display: "inline-flex", alignItems: "center" }}>
+                Saldo iniziale (€)
+                <Info theme={theme} etichetta="Cosa mettere nel saldo iniziale">
+                  Solo i <b>soldi liquidi</b> del conto, come li vedi nell'app della banca.
+                  <br />
+                  Per <b>Trade Republic</b>: solo la liquidità non investita. Gli ETF del PAC li conta l'obiettivo del PAC in Patrimonio: se li metti anche qui, contano due volte.
+                </Info>
+              </span>
               <input id={`im-ini-${conto.id}`} type="number" step="0.01" value={v.saldo_iniziale} onChange={(e) => setV({ ...v, saldo_iniziale: e.target.value })} className={errori.saldo_iniziale ? "err" : ""} />
               {errori.saldo_iniziale && <span className="im-e">{errori.saldo_iniziale}</span>}
             </label>
