@@ -840,3 +840,67 @@ export function serieAnno(transazioni, anno, oggi = new Date()) {
     },
   };
 }
+
+/* ------------------------------------------------------------------
+   QUANTO È CRESCIUTO UN CONTO IN UN ANNO
+   Saldo a fine anno (o oggi, per l'anno in corso) meno saldo a inizio
+   anno. Se il saldo iniziale del conto è stato impostato durante
+   l'anno, si parte da quel giorno. Prima del saldo iniziale il sito non
+   conosce i soldi del conto, quindi quegli anni non sono disponibili.
+------------------------------------------------------------------ */
+
+/** Il primo anno di cui il sito conosce il saldo del conto. */
+export function primoAnnoConto(conto, transazioni = [], trasferimenti = [], oggi = new Date()) {
+  if (conto.data_saldo_iniziale) return Number(conto.data_saldo_iniziale.slice(0, 4));
+  const { movimenti } = movimentiConto(conto, transazioni, trasferimenti);
+  const anni = movimenti.map((m) => Number(m.data.slice(0, 4))).filter(Boolean);
+  return anni.length ? Math.min(...anni) : oggi.getFullYear();
+}
+
+export function crescitaConto(conto, transazioni = [], trasferimenti = [], anno, oggi = new Date()) {
+  const { movimenti } = movimentiConto(conto, transazioni, trasferimenti);
+  const iniziale = Number(conto.saldo_iniziale) || 0;
+  const dataIni = conto.data_saldo_iniziale || null;
+  const primoAnno = primoAnnoConto(conto, transazioni, trasferimenti, oggi);
+  const annoOggi = oggi.getFullYear();
+  const chiaveOggi = `${annoOggi}-${String(oggi.getMonth() + 1).padStart(2, "0")}`;
+  const disponibile = anno >= primoAnno && anno <= annoOggi;
+  const inizioAnno = `${anno}-01-01`;
+  const parteDaSaldoIniziale = !!dataIni && dataIni >= inizioAnno && dataIni.slice(0, 4) === String(anno);
+  const chiaveInizio = parteDaSaldoIniziale ? meseChiave(dataIni) : `${anno}-01`;
+
+  const partenza = parteDaSaldoIniziale ? iniziale : iniziale + movimenti.filter((m) => m.data < inizioAnno).reduce((s, m) => s + m.effetto, 0);
+
+  const mesi = chiaviAnno(anno).map((chiave) => {
+    const delMese = movimenti.filter((m) => meseChiave(m.data) === chiave);
+    const r = { chiave, mese: etichettaMese(chiave), entrate: 0, uscite: 0, trasferimentiIn: 0, trasferimentiOut: 0 };
+    for (const m of delMese) {
+      if (m.tipo === "transazione") m.effetto >= 0 ? (r.entrate += m.effetto) : (r.uscite += -m.effetto);
+      else m.effetto >= 0 ? (r.trasferimentiIn += m.effetto) : (r.trasferimentiOut += -m.effetto);
+    }
+    r.netto = r.entrate - r.uscite + r.trasferimentiIn - r.trasferimentiOut;
+    r.futuro = chiave > chiaveOggi;
+    r.primaDelSaldo = chiave < chiaveInizio;
+    r.conta = !r.futuro && !r.primaDelSaldo;
+    return r;
+  });
+  const contati = mesi.filter((r) => r.conta);
+  const somma = (k) => contati.reduce((s, r) => s + r[k], 0);
+  const netto = somma("netto");
+  return {
+    anno,
+    disponibile,
+    primoAnno,
+    inCorso: anno === annoOggi,
+    parteDa: parteDaSaldoIniziale ? dataIni : null,
+    partenza,
+    arrivo: partenza + netto,
+    netto,
+    mediaMensile: contati.length ? netto / contati.length : 0,
+    entrate: somma("entrate"),
+    uscite: somma("uscite"),
+    trasferimentiIn: somma("trasferimentiIn"),
+    trasferimentiOut: somma("trasferimentiOut"),
+    mesi,
+  };
+}
