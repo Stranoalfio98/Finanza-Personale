@@ -30,6 +30,7 @@ import {
   riepilogoValutazioni,
   valutazioniPerChiavi,
   chiaviAnno,
+  crescitaConto,
   VALUTAZIONI,
 } from "../calc.js";
 import { coloreConto } from "../theme.js";
@@ -861,7 +862,7 @@ function BarreValutazioni({ mesi, colori, chiaveOggi, scelto, onScegli, conAnno 
 // Desideri": un anno solare (con le frecce per gli anni passati) o gli
 // ultimi 12 mesi. Le frecce si fermano al primo anno con transazioni e
 // all'anno in corso.
-function SceltaPeriodo({ vista, setVista, anno, setAnno, annoMin, annoMax }) {
+function SceltaPeriodo({ vista, setVista, anno, setAnno, annoMin, annoMax, soloAnno = false, motivoMin }) {
   return (
     <div className="db-trend-ctl">
       {vista === "anno" && (
@@ -869,7 +870,7 @@ function SceltaPeriodo({ vista, setVista, anno, setAnno, annoMin, annoMax }) {
           <button
             type="button"
             aria-label="Anno precedente"
-            title={anno <= annoMin ? `Nessuna transazione prima del ${annoMin}` : `Vai al ${anno - 1}`}
+            title={anno <= annoMin ? motivoMin || `Nessuna transazione prima del ${annoMin}` : `Vai al ${anno - 1}`}
             disabled={anno <= annoMin}
             onClick={() => setAnno(anno - 1)}
           >
@@ -887,16 +888,18 @@ function SceltaPeriodo({ vista, setVista, anno, setAnno, annoMin, annoMax }) {
           </button>
         </div>
       )}
-      <div className="db-seg" role="group" aria-label="Periodo">
-        {[
-          ["anno", "Anno"],
-          ["12", "Ultimi 12 mesi"],
-        ].map(([k, l]) => (
-          <button key={k} type="button" aria-pressed={vista === k} onClick={() => setVista(k)}>
-            {l}
-          </button>
-        ))}
-      </div>
+      {!soloAnno && (
+        <div className="db-seg" role="group" aria-label="Periodo">
+          {[
+            ["anno", "Anno"],
+            ["12", "Ultimi 12 mesi"],
+          ].map(([k, l]) => (
+            <button key={k} type="button" aria-pressed={vista === k} onClick={() => setVista(k)}>
+              {l}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1147,6 +1150,9 @@ function DettaglioConto({ conto, conti, transazioni, trasferimenti, onIndietro }
             {dal ? ` al ${dal}` : ""}) + entrate − uscite di questo conto ± trasferimenti con gli altri conti = <b style={{ color: "var(--ink)" }}>{euro(conto.saldo)}</b>. Se non
             coincide con l'app della banca, correggi il saldo iniziale in Impostazioni → Conti oppure aggiungi il movimento che manca.
           </p>
+          <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
+            Nei conti ci sono solo <b>soldi liquidi</b>. Gli ETF del PAC non stanno in nessun conto: li conta il loro obiettivo in Patrimonio. Su Trade Republic resta solo la liquidità non investita.
+          </p>
           {conto.spendibile === false && (
             <p className="db-small" style={{ fontSize: 13.5, lineHeight: 1.55, margin: 0 }}>
               Questo conto è segnato come <b>non spendibile</b>: conta nel patrimonio totale ma non nel "Disponibile sui conti".
@@ -1154,6 +1160,7 @@ function DettaglioConto({ conto, conti, transazioni, trasferimenti, onIndietro }
           )}
         </div>
       </div>
+      <CrescitaConto conto={conto} transazioni={transazioni} trasferimenti={trasferimenti} />
       <section className="db-card">
         <div className="db-h">
           <h2>Movimenti del conto</h2>
@@ -1182,6 +1189,128 @@ function DettaglioConto({ conto, conti, transazioni, trasferimenti, onIndietro }
         </div>
       </section>
     </>
+  );
+}
+
+/* ---------------------------------------------------------------
+   Quanto è cresciuto un conto in un anno: saldo a fine anno (o oggi)
+   meno saldo a inizio anno, con entrate, uscite, trasferimenti e la
+   variazione mese per mese.
+----------------------------------------------------------------*/
+const NOMI_MESI_INTERI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+
+function CrescitaConto({ conto, transazioni, trasferimenti }) {
+  const oggi = new Date();
+  const annoOggi = oggi.getFullYear();
+  const [anno, setAnno] = useState(annoOggi);
+  const r = crescitaConto(conto, transazioni, trasferimenti, anno, oggi);
+  const contati = r.mesi.filter((m) => m.conta);
+  const dataLunga = (d) => new Date(d).toLocaleDateString("it-IT", { day: "numeric", month: "short" });
+  const migliore = contati.reduce((b, m) => (b == null || m.netto > b.netto ? m : b), null);
+  const maxAbs = Math.max(1, ...contati.map((m) => Math.abs(m.netto)));
+  const haNegativi = contati.some((m) => m.netto < 0);
+  const H = 150;
+  const zero = haNegativi ? H * 0.68 : H - 18;
+  const spazio = zero - 18;
+  const chiaveOggi = `${annoOggi}-${String(oggi.getMonth() + 1).padStart(2, "0")}`;
+
+  return (
+    <section className="db-card db-grow">
+      <div className="db-h">
+        <div>
+          <h2>Quanto è cresciuto il conto</h2>
+          <div className="db-small">Saldo a fine anno meno saldo a inizio anno: quello che è rimasto qui, dopo spese e trasferimenti.</div>
+        </div>
+        <SceltaPeriodo soloAnno vista="anno" setVista={() => {}} anno={anno} setAnno={setAnno} annoMin={r.primoAnno} annoMax={annoOggi} motivoMin={conto.data_saldo_iniziale ? `Il saldo iniziale è del ${dataLunga(conto.data_saldo_iniziale)} ${r.primoAnno}: prima il sito non conosce i soldi del conto` : undefined} />
+      </div>
+      {contati.length === 0 ? (
+        <div className="db-small">Nessun mese da mostrare per il {anno}.</div>
+      ) : (
+        <>
+          <div className="db-grow-hero">
+            <div>
+              <div className="db-grow-big" style={{ color: r.netto < 0 ? "var(--des)" : "var(--ris)" }}>
+                {conSegno(r.netto)}
+              </div>
+              <div className="db-val-lead">
+                {r.netto >= 0 ? "accumulati" : "persi"} su {conto.nome} nel {anno}
+                {r.inCorso ? ", finora" : ""}
+                {r.parteDa ? ` (dal ${dataLunga(r.parteDa)}, quando hai impostato il saldo iniziale)` : ""}: in media <b>{conSegno(r.mediaMensile)}</b> al mese.
+              </div>
+            </div>
+            <div className="db-grow-flow">
+              <div>
+                <div className="db-label">{r.parteDa ? `Saldo iniziale · ${dataLunga(r.parteDa)}` : "Saldo al 1° gennaio"}</div>
+                <div className="v">{euro(r.partenza)}</div>
+              </div>
+              <div className="arr" aria-hidden="true">
+                →
+              </div>
+              <div>
+                <div className="db-label">{r.inCorso ? `Saldo oggi · ${dataLunga(oggi)}` : "Saldo al 31 dicembre"}</div>
+                <div className="v">{euro(r.arrivo)}</div>
+              </div>
+            </div>
+          </div>
+          <div className="db-tot db-grow-parts">
+            {[
+              ["Entrate", r.entrate, "var(--ent)", 1],
+              ["Uscite", r.uscite, "var(--des)", -1],
+              ["Trasferimenti in", r.trasferimentiIn, "var(--ris)", 1],
+              ["Trasferimenti out", r.trasferimentiOut, "var(--ink-mute)", -1],
+            ].map(([n, v, colr, segno]) => (
+              <div key={n}>
+                <span className="k">
+                  <i style={{ background: colr }} />
+                  {n}
+                </span>
+                <span className="v">{v ? conSegno(segno * v) : euro(0)}</span>
+              </div>
+            ))}
+          </div>
+          <div>
+            <h3 className="db-val-sub">Mese per mese · {anno}</h3>
+            <div className="db-grow-bars" style={{ height: H }} aria-label="Variazione del saldo per mese">
+              <div className="zero" style={{ top: zero }} />
+              {r.mesi.map((m) => {
+                if (!m.conta) return <div key={m.chiave} className="col" />;
+                const h = Math.max(2, (Math.abs(m.netto) / maxAbs) * spazio);
+                const pos = m.netto >= 0;
+                return (
+                  <div key={m.chiave} className="col" title={`${m.mese}: ${conSegno(m.netto)}`}>
+                    <span className="bar" style={{ top: pos ? zero - h : zero, height: h, background: pos ? "var(--ris)" : "var(--des)" }} />
+                    <span className="t" style={{ top: pos ? zero - h - 16 : zero + h + 2 }}>
+                      {conSegno(m.netto, 0)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="db-vbars-l">
+              {r.mesi.map((m) => (
+                <span key={m.chiave} className={m.chiave === chiaveOggi ? "sel" : ""}>
+                  {m.mese.slice(0, 3)}
+                </span>
+              ))}
+            </div>
+          </div>
+          {migliore && (
+            <div className="db-val-tip">
+              {r.inCorso ? (
+                <>
+                  Finora nel {anno} su {conto.nome} sono rimasti <b>{conSegno(r.netto)}</b>. Se sono soldi fermi, a fine anno puoi decidere di investirli.
+                </>
+              ) : (
+                <>
+                  Nel {anno} su {conto.nome} sono rimasti <b>{conSegno(r.netto)}</b>.
+                </>
+              )}{" "}
+              Il mese migliore è stato {NOMI_MESI_INTERI[Number(migliore.chiave.slice(5, 7)) - 1]} ({conSegno(migliore.netto, 0)}).
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -1325,6 +1454,21 @@ const CSS = `
 .db-val-focus button:hover { background: var(--gold-soft); color: var(--ink); }
 .db-vbars .col span { display: block; flex: none; }
 .db-vbars-l { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; font-size: 11px; color: var(--ink-mute); text-align: center; margin-top: 4px; }
+.db-grow-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 22px; align-items: center; }
+@media (max-width: 760px) { .db-grow-hero { grid-template-columns: minmax(0, 1fr); } }
+.db-grow-big { font-size: clamp(28px, 6vw, 40px); font-weight: 600; letter-spacing: -.02em; line-height: 1.05; }
+.db-grow-flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 14px; padding: 14px; }
+.db-grow-flow .v { font-size: 18px; font-weight: 600; }
+.db-grow-flow .arr { color: var(--ink-mute); font-size: 18px; }
+.db-grow-parts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.db-grow-parts .v { font-size: 16px; }
+@media (max-width: 640px) { .db-grow-parts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .db-grow-parts > div:last-child { grid-column: auto; } }
+.db-grow-bars { position: relative; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; }
+.db-grow-bars .zero { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+.db-grow-bars .col { position: relative; height: 100%; }
+.db-grow-bars .bar { position: absolute; left: 12%; right: 12%; border-radius: 3px; }
+.db-grow-bars .t { position: absolute; left: -10px; right: -10px; text-align: center; font-size: 10.5px; color: var(--ink-soft); font-weight: 600; white-space: nowrap; }
+@media (max-width: 560px) { .db-grow-bars .t { display: none; } }
 .db-val-tip { font-size: 13px; color: var(--ink-soft); line-height: 1.5; background: var(--gold-soft); border-radius: 12px; padding: 12px 14px; }
 .db-val-tip b { color: var(--ink); }
 .db-vtab { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 520px; }
